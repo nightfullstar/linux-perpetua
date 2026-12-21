@@ -175,7 +175,7 @@ static struct clk_rcg2 dispcc_mdss_ahb_clk_src = {
 		.parent_data = dispcc_parent_data_5,
 		.num_parents = ARRAY_SIZE(dispcc_parent_data_5),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_shared_no_init_park_ops,
 	},
 };
 
@@ -343,7 +343,7 @@ static struct clk_rcg2 dispcc_mdss_mdp_clk_src = {
 		.parent_data = dispcc_parent_data_3,
 		.num_parents = ARRAY_SIZE(dispcc_parent_data_3),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_shared_no_init_park_ops,
 	},
 };
 
@@ -395,7 +395,7 @@ static struct clk_rcg2 dispcc_mdss_rot_clk_src = {
 		.name = "dispcc_mdss_rot_clk_src",
 		.parent_data = dispcc_parent_data_3,
 		.num_parents = ARRAY_SIZE(dispcc_parent_data_3),
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_shared_no_init_park_ops,
 	},
 };
 
@@ -979,22 +979,68 @@ static const struct of_device_id dispcc_sm7150_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, dispcc_sm7150_match_table);
 
+/*
+ * The MDP, rotator and AHB RCGs use the shared ops without the park at
+ * registration (clk_rcg2_shared_no_init_park_ops, as on SM8450/SM8550/X1E):
+ * parking the MDP RCG on XO while the bootloader's splash is scanned out
+ * starved the MDP fetch (344 MHz -> 19.2 MHz) and turned the screen gray
+ * with the interface timing still running. The CFG/CMD registers of those
+ * RCGs and the MDSS GDSC are logged around registration as evidence.
+ */
+static void dispcc_sm7150_log_display(struct platform_device *pdev,
+				      struct regmap *regmap, const char *when)
+{
+	u32 mdp_cmd = 0, mdp_cfg = 0, rot_cfg = 0, ahb_cfg = 0, gdscr = 0;
+
+	regmap_read(regmap, dispcc_mdss_mdp_clk_src.cmd_rcgr, &mdp_cmd);
+	regmap_read(regmap, dispcc_mdss_mdp_clk_src.cmd_rcgr + 0x4, &mdp_cfg);
+	regmap_read(regmap, dispcc_mdss_rot_clk_src.cmd_rcgr + 0x4, &rot_cfg);
+	regmap_read(regmap, dispcc_mdss_ahb_clk_src.cmd_rcgr + 0x4, &ahb_cfg);
+	regmap_read(regmap, mdss_gdsc.gdscr, &gdscr);
+	dev_info(&pdev->dev,
+		 "%s: MDP RCG cmd 0x%08x cfg 0x%08x, ROT cfg 0x%08x, AHB cfg 0x%08x, MDSS GDSCR 0x%08x\n",
+		 when, mdp_cmd, mdp_cfg, rot_cfg, ahb_cfg, gdscr);
+}
+
 static int dispcc_sm7150_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
+	u32 mode = 0, l = 0, mdp_cfg = 0;
+	int ret;
 
 	regmap = qcom_cc_map(pdev, &dispcc_sm7150_desc);
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
 
-	clk_fabia_pll_configure(&dispcc_pll0, regmap, &dispcc_pll0_config);
-	/* Enable clock gating for DSI and MDP clocks */
-	regmap_update_bits(regmap, 0x8000, 0x7f0, 0x7f0);
+	/*
+	 * The bootloader's display may still be scanned out from PLL0: its
+	 * reconfiguration (L, alpha and TEST_CTL written with the update latch
+	 * bypassed) turned the splash gray at once on sweet_k6a. A running PLL
+	 * is kept as it is, and so is the clock gating, until msm takes over;
+	 * the clock framework reads the rate it runs at.
+	 */
+	regmap_read(regmap, dispcc_mdss_mdp_clk_src.cmd_rcgr + 0x4, &mdp_cfg);
+	if (clk_fabia_pll_is_running(&dispcc_pll0, regmap, &mode, &l)) {
+		dev_info(&pdev->dev,
+			 "PLL0 running (mode 0x%08x L 0x%x, MDP RCG cfg 0x%08x): left as the bootloader set it\n",
+			 mode, l, mdp_cfg);
+	} else {
+		dev_info(&pdev->dev,
+			 "PLL0 not running (mode 0x%08x L 0x%x, MDP RCG cfg 0x%08x): configured\n",
+			 mode, l, mdp_cfg);
+		clk_fabia_pll_configure(&dispcc_pll0, regmap, &dispcc_pll0_config);
+		/* Enable clock gating for DSI and MDP clocks */
+		regmap_update_bits(regmap, 0x8000, 0x7f0, 0x7f0);
+	}
 
 	/* Keep some clocks always-on */
 	qcom_branch_set_clk_en(regmap, 0x605c); /* DISPCC_XO_CLK */
 
-	return qcom_cc_really_probe(&pdev->dev, &dispcc_sm7150_desc, regmap);
+	dispcc_sm7150_log_display(pdev, regmap, "before registration");
+	ret = qcom_cc_really_probe(&pdev->dev, &dispcc_sm7150_desc, regmap);
+	dispcc_sm7150_log_display(pdev, regmap, "after registration");
+
+	return ret;
 }
 
 static struct platform_driver dispcc_sm7150_driver = {

@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Xiaomi Redmi Note 12 Pro 4G (sweet_k6a): diagnostic "canary" B.
+ * Not for upstream. Same board tree as sm7150-xiaomi-sweet-k6a.dts with
+ * a verbose command line that turns every panic, oops, soft lockup and
+ * hung task into a reboot within 10 s. Display clock controller,
+ * MDSS and touch are off; USB peripheral mode as in test 1.
+ */
+
+/dts-v1/;
+
+#include "sm7150-xiaomi-sweet-k6a.dts"
+
+&{/chosen} {
+	bootargs = "console=tty0 log_buf_len=4M rdinit=/init loglevel=8 ignore_loglevel printk.devkmsg=on printk.time=1 initcall_debug panic=10 oops=panic softlockup_panic=1 hung_task_panic=1 hung_task_timeout_secs=30 sysctl.kernel.panic_on_rcu_stall=1 reboot=warm clk_ignore_unused pd_ignore_unused regulator_ignore_unused";
+};
+
+/* Leave the bootloader's display alone: no display clock controller, no MDSS. */
+&dispcc {
+	status = "disabled";
+};
+
+&mdss {
+	status = "disabled";
+};
+
+/* Nothing on the touch bus either. */
+&i2c7 {
+	status = "disabled";
+};

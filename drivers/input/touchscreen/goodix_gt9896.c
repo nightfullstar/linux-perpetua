@@ -408,6 +408,34 @@ static const struct regmap_config gt9896_regmap_config = {
 	.max_raw_write = 256,
 };
 
+/*
+ * Bring-up tracing (sweet_k6a canary): with step_delay_ms or stop_after set,
+ * each probe step is logged at emerg level (debug level otherwise), followed
+ * by step_delay_ms so that a log reader over USB ships the
+ * line before the next step; stop_after=N ends the probe after step N.
+ */
+static unsigned int step_delay_ms;
+module_param(step_delay_ms, uint, 0444);
+MODULE_PARM_DESC(step_delay_ms, "Pause after each traced probe step (ms)");
+static unsigned int stop_after;
+module_param(stop_after, uint, 0444);
+MODULE_PARM_DESC(stop_after, "Stop the probe after step N (1-8), 0 = full probe");
+
+static int gt9896_step(struct device *dev, unsigned int n, const char *what)
+{
+	if (step_delay_ms || stop_after)
+		dev_emerg(dev, "probe step %u: %s\n", n, what);
+	else
+		dev_dbg(dev, "probe step %u: %s\n", n, what);
+	if (step_delay_ms)
+		msleep(step_delay_ms);
+	if (stop_after && n >= stop_after) {
+		dev_emerg(dev, "probe stopped after step %u (stop_after)\n", n);
+		return -ECANCELED;
+	}
+	return 0;
+}
+
 static int gt9896_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -419,6 +447,8 @@ static int gt9896_probe(struct i2c_client *client)
 
 	if (client->irq <= 0)
 		return dev_err_probe(dev, -EINVAL, "missing interrupt\n");
+
+	dev_emerg(dev, "probe start: addr 0x%02x irq %d\n", client->addr, client->irq);
 
 	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
 	if (!ts)
@@ -454,11 +484,19 @@ static int gt9896_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(ts->reset_gpio),
 				     "failed to get reset gpio\n");
 
+	ret = gt9896_step(dev, 1, "supplies and reset GPIO acquired (reset deasserted)");
+	if (ret)
+		return ret;
+
 	if (ts->avdd) {
 		ret = regulator_enable(ts->avdd);
 		if (ret)
 			return ret;
 		usleep_range(100, 500);
+
+	ret = gt9896_step(dev, 2, "avdd (l7c) enabled");
+	if (ret)
+		return ret;
 	}
 	if (ts->vddio) {
 		ret = regulator_enable(ts->vddio);
@@ -472,12 +510,24 @@ static int gt9896_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
+	ret = gt9896_step(dev, 3, "vddio (GPIO 90) enabled");
+	if (ret)
+		return ret;
+
 	gt9896_hw_reset(ts);
+
+	ret = gt9896_step(dev, 4, "reset pulse done (GPIO 8), next: first I2C read");
+	if (ret)
+		return ret;
 
 	ret = gt9896_read_version(ts);
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "failed to identify Goodix GT9896\n");
+
+	ret = gt9896_step(dev, 5, "version read over I2C");
+	if (ret)
+		return ret;
 
 	ts->input = devm_input_allocate_device(dev);
 	if (!ts->input)
@@ -523,10 +573,18 @@ static int gt9896_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
+	ret = gt9896_step(dev, 6, "input devices registered, next: IRQ (GPIO 9)");
+	if (ret)
+		return ret;
+
 	ret = devm_request_threaded_irq(dev, ts->irq, NULL, gt9896_irq_handler,
 					IRQF_ONESHOT, dev_name(dev), ts);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request irq\n");
+
+	ret = gt9896_step(dev, 7, "IRQ requested");
+	if (ret)
+		return ret;
 
 	if (drm_is_panel_follower(dev)) {
 		ts->panel_follower.funcs = &gt9896_panel_follower_funcs;
@@ -537,6 +595,7 @@ static int gt9896_probe(struct i2c_client *client)
 	}
 
 	device_init_wakeup(dev, true);
+	dev_emerg(dev, "probe step 8: done\n");
 
 	return 0;
 }

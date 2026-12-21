@@ -13,6 +13,13 @@
 #include <linux/regmap.h>
 
 #define PON_SOFT_RB_SPARE		0x8f
+#define PON_PERPH_SUBTYPE		0x05
+#define PON_SUBTYPE_GEN2_PRIMARY	0x04
+#define PON_PS_HOLD_RST_CTL		0x5a
+#define PON_PS_HOLD_RST_CTL2		0x5b
+#define PON_PS_HOLD_RESET_EN		BIT(7)
+#define PON_PS_HOLD_TYPE_MASK		GENMASK(3, 0)
+#define PON_PS_HOLD_TYPE_WARM_RESET	0x01
 
 #define GEN1_REASON_SHIFT		2
 #define GEN2_REASON_SHIFT		1
@@ -42,6 +49,40 @@ static int qcom_pon_reboot_mode_write(struct reboot_mode_driver *reboot,
 		dev_err(pon->dev, "update reboot mode bits failed\n");
 
 	return ret;
+}
+
+/*
+ * Bring-up aid: make a PS_HOLD drop (every PSCI restart, including the one
+ * after a panic) a warm reset, as the vendor kernel does before it restarts,
+ * so DDR and with it the ramoops log survive. Only for a GEN2 primary PON.
+ */
+static void qcom_pon_canary_warm_reset(struct qcom_pon *pon)
+{
+	unsigned int subtype, ctl, ctl2;
+	int ret;
+
+	ret = regmap_read(pon->regmap, pon->baseaddr + PON_PERPH_SUBTYPE, &subtype);
+	if (ret)
+		return;
+	regmap_read(pon->regmap, pon->baseaddr + PON_PS_HOLD_RST_CTL, &ctl);
+	regmap_read(pon->regmap, pon->baseaddr + PON_PS_HOLD_RST_CTL2, &ctl2);
+	dev_info(pon->dev, "canary: subtype %#x, PS_HOLD reset ctl %#x ctl2 %#x\n",
+		 subtype, ctl, ctl2);
+	if (subtype != PON_SUBTYPE_GEN2_PRIMARY)
+		return;
+
+	regmap_update_bits(pon->regmap, pon->baseaddr + PON_PS_HOLD_RST_CTL2,
+			   PON_PS_HOLD_RESET_EN, 0);
+	/* Ten sleep clock cycles with margin, as the vendor kernel waits. */
+	udelay(500);
+	regmap_update_bits(pon->regmap, pon->baseaddr + PON_PS_HOLD_RST_CTL,
+			   PON_PS_HOLD_TYPE_MASK, PON_PS_HOLD_TYPE_WARM_RESET);
+	regmap_update_bits(pon->regmap, pon->baseaddr + PON_PS_HOLD_RST_CTL2,
+			   PON_PS_HOLD_RESET_EN, PON_PS_HOLD_RESET_EN);
+	regmap_read(pon->regmap, pon->baseaddr + PON_PS_HOLD_RST_CTL, &ctl);
+	regmap_read(pon->regmap, pon->baseaddr + PON_PS_HOLD_RST_CTL2, &ctl2);
+	dev_info(pon->dev, "canary: PS_HOLD now warm reset, ctl %#x ctl2 %#x\n",
+		 ctl, ctl2);
 }
 
 static int qcom_pon_probe(struct platform_device *pdev)
@@ -79,6 +120,10 @@ static int qcom_pon_probe(struct platform_device *pdev)
 			return error;
 		}
 	}
+
+	if (IS_ENABLED(CONFIG_POWER_RESET_QCOM_PON_CANARY_WARM) &&
+	    reason_shift == GEN2_REASON_SHIFT)
+		qcom_pon_canary_warm_reset(pon);
 
 	platform_set_drvdata(pdev, pon);
 

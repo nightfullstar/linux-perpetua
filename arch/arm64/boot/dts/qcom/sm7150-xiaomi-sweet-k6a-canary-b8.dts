@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Xiaomi Redmi Note 12 Pro 4G (sweet_k6a): diagnostic "canary" B8/B9.
+ * Not for upstream. Canary B4's tree: CPU bandwidth votes and i2c1, but
+ * no interconnect vote for the boot framebuffer, to find what sync_state
+ * takes away.
+ */
+
+#include "sm7150-xiaomi-sweet-k6a-canary-b.dts"
+
+&framebuffer {
+	/delete-property/ interconnects;
+};

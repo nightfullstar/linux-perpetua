@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Xiaomi Redmi Note 12 Pro 4G (sweet_k6a): diagnostic "canary" C4. Not for
+ * upstream. The C3 board tree unchanged; C4's changes are in the display
+ * clock controller (a running PLL0 is kept), the touch driver's tracing and
+ * the initramfs (touch only by hand).
+ */
+
+#include "sm7150-xiaomi-sweet-k6a-canary-c3.dts"

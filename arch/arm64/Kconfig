@@ -2603,6 +2603,20 @@ config ARM64_FDT_HANDOFF
 
 	  If unsure, say N.
 
+config ARM64_FDT_HANDOFF_RESET
+	bool "Reset when the device tree handoff does not hand over"
+	depends on ARM64_FDT_HANDOFF
+	help
+	  A bring-up aid for a device's first boots. Without a console the
+	  handoff's outcome cannot be seen: a failed handoff stops the CPU
+	  and a bootloader tree that the built-in tree does not describe
+	  boots that tree, which often stops later just as silently. With
+	  this option either case resets the system through PSCI at once,
+	  so a reset within a second or two of the jump into the kernel
+	  says the handoff did not take place.
+
+	  Never enable this in a kernel that should boot other devices.
+
 config BUILTIN_DTB_NAME
 	string "Built-in device tree"
 	depends on ARM64_FDT_HANDOFF

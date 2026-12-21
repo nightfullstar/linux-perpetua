@@ -1080,6 +1080,7 @@ properties:
       - items:
           - enum:
               - google,sunfish
+              - xiaomi,sweet-k6a
           - const: qcom,sm7150
 
       - items:

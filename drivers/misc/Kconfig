@@ -604,4 +604,25 @@ config TEE_FP
 	  Trusty. Biometric commands use the signed trusted application;
 	  this is not a complete fingerprint HAL.
 
+config CANARY_DEADMAN
+	bool "Bring-up aid: kernel deadman timer"
+	help
+	  A bring-up aid for first boots of a device without a serial
+	  console. A kernel timer logs every ten seconds that the kernel
+	  still runs and panics after CANARY_DEADMAN_SECONDS, so a boot
+	  that stalls ends in a panic and, with panic=N, a restart. Say N.
+
+config CANARY_DEADMAN_SECONDS
+	int "Seconds until the deadman panics"
+	depends on CANARY_DEADMAN
+	range 30 3600
+	default 120
+
+config XIAOMI_SWEET_K6A_WIDE_MCLK
+	tristate "Xiaomi sweet_k6a wide camera MCLK holder"
+	depends on COMMON_CLK && OF
+	help
+	  Enable CAMCC_MCLK2 for the sweet_k6a wide sensor while CAMSS
+	  has no sensor driver. Say M.
+
 endmenu

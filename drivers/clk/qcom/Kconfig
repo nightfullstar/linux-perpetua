@@ -1692,6 +1692,14 @@ config SM_GCC_6375
 	  Say Y if you want to use peripheral devices such as UART,
 	  SPI, I2C, USB, SD/UFS etc.
 
+config SM_GCC_7150_CANARY_TBU_ON
+	bool "Bring-up aid: keep the SM7150 SMMU TBU votes on"
+	depends on SM_GCC_7150
+	help
+	  A bring-up aid. The HLOS vote GDSCs of the aggregate and
+	  multimedia NoC SMMU TBUs are always on, so gcc's sync_state does
+	  not power off the TBUs that USB and the boot display use. Say N.
+
 config SM_GCC_7150
 	tristate "SM7150 Global Clock Controller"
 	depends on ARM64 || COMPILE_TEST

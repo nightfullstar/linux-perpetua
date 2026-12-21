@@ -152,6 +152,25 @@ config QCOM_RPM_MASTER_STATS
 
 	  Say y here if you intend to debug or monitor platform sleep.
 
+config QCOM_RPMH_CANARY_NO_READ
+	bool "Bring-up aid: refuse RPMh read requests"
+	depends on QCOM_RPMH
+	help
+	  A bring-up aid. rpmh_read() fails at once with -EOPNOTSUPP, so
+	  drivers that read back what the bootloader voted (rpmh-regulator)
+	  fall back to their behaviour from before reads existed. Use it to
+	  tell whether read requests upset the RPMh firmware of an older
+	  SoC. Say N.
+
+config QCOM_RPMH_CANARY_TIMEOUT_PANIC
+	bool "Bring-up aid: panic when an RPMh request times out"
+	depends on QCOM_RPMH
+	help
+	  A bring-up aid. An RPMh request that gets no answer within the
+	  driver's timeout panics instead of warning, so the first stuck
+	  request ends the boot with its address on the console (and in
+	  pstore) instead of a slow crawl of further timeouts. Say N.
+
 config QCOM_RPMH
 	tristate "Qualcomm RPM-Hardened (RPMH) Communication"
 	depends on (QCOM_COMMAND_DB || !QCOM_COMMAND_DB)

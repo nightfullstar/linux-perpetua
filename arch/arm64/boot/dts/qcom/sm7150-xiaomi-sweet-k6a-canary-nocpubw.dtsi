@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Xiaomi Redmi Note 12 Pro 4G (sweet_k6a) canaries: no CPU bandwidth
+ * votes. Not for upstream. cpufreq still scales the cores, but the OPP
+ * core no longer votes DDR and L3 bandwidth over RPMh on every
+ * frequency change, the path of the first RPMh timeout in canary A.
+ * The OPP tables go too: their opp-peak-kBps without interconnect
+ * paths makes the OPP core reject them and cpufreq-hw fail (round 3).
+ * Without a table cpufreq-hw builds its OPPs from the hardware LUT.
+ */
+
+&cpu0 { /delete-property/ interconnects; /delete-property/ operating-points-v2; };
+&cpu1 { /delete-property/ interconnects; /delete-property/ operating-points-v2; };
+&cpu2 { /delete-property/ interconnects; /delete-property/ operating-points-v2; };
+&cpu3 { /delete-property/ interconnects; /delete-property/ operating-points-v2; };
+&cpu4 { /delete-property/ interconnects; /delete-property/ operating-points-v2; };
+&cpu5 { /delete-property/ interconnects; /delete-property/ operating-points-v2; };
+&cpu6 { /delete-property/ interconnects; /delete-property/ operating-points-v2; };
+&cpu7 { /delete-property/ interconnects; /delete-property/ operating-points-v2; };

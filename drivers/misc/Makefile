@@ -74,3 +74,5 @@ obj-$(CONFIG_INTEL_SSEI)	+= issei/
 
 obj-$(CONFIG_OPLUS_UFF_FP) += oplus-uff-fp.o
 obj-$(CONFIG_TEE_FP) += tee-fp.o
+obj-$(CONFIG_CANARY_DEADMAN) += canary-deadman.o
+obj-$(CONFIG_XIAOMI_SWEET_K6A_WIDE_MCLK) += xiaomi-sweet-k6a-wide-mclk.o

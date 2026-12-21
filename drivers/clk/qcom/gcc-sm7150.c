@@ -2660,6 +2660,18 @@ static struct clk_branch gcc_vs_ctrl_clk = {
 	},
 };
 
+/*
+ * Bring-up aid: the HLOS votes for the SMMU TBUs on the aggregate and
+ * multimedia NoCs stay on, as the vendor kernel's TBU votes keep them, so
+ * gcc's sync_state cannot power off the TBUs that USB and the boot
+ * display's scanout go through.
+ */
+#ifdef CONFIG_SM_GCC_7150_CANARY_TBU_ON
+#define GCC_SM7150_TBU_FLAGS	ALWAYS_ON
+#else
+#define GCC_SM7150_TBU_FLAGS	0
+#endif
+
 static struct gdsc pcie_0_gdsc = {
 	.gdscr = 0x6b004,
 	.pd = {
@@ -2708,7 +2720,7 @@ static struct gdsc hlos1_vote_aggre_noc_mmu_tbu1_gdsc = {
 		.name = "hlos1_vote_aggre_noc_mmu_tbu1_gdsc",
 	},
 	.pwrsts = PWRSTS_OFF_ON,
-	.flags = VOTABLE,
+	.flags = VOTABLE | GCC_SM7150_TBU_FLAGS,
 };
 
 static struct gdsc hlos1_vote_aggre_noc_mmu_tbu2_gdsc = {
@@ -2717,7 +2729,7 @@ static struct gdsc hlos1_vote_aggre_noc_mmu_tbu2_gdsc = {
 		.name = "hlos1_vote_aggre_noc_mmu_tbu2_gdsc",
 	},
 	.pwrsts = PWRSTS_OFF_ON,
-	.flags = VOTABLE,
+	.flags = VOTABLE | GCC_SM7150_TBU_FLAGS,
 };
 
 static struct gdsc hlos1_vote_mmnoc_mmu_tbu_hf0_gdsc = {
@@ -2726,7 +2738,7 @@ static struct gdsc hlos1_vote_mmnoc_mmu_tbu_hf0_gdsc = {
 		.name = "hlos1_vote_mmnoc_mmu_tbu_hf0_gdsc",
 	},
 	.pwrsts = PWRSTS_OFF_ON,
-	.flags = VOTABLE,
+	.flags = VOTABLE | GCC_SM7150_TBU_FLAGS,
 };
 
 static struct gdsc hlos1_vote_mmnoc_mmu_tbu_hf1_gdsc = {
@@ -2735,7 +2747,7 @@ static struct gdsc hlos1_vote_mmnoc_mmu_tbu_hf1_gdsc = {
 		.name = "hlos1_vote_mmnoc_mmu_tbu_hf1_gdsc",
 	},
 	.pwrsts = PWRSTS_OFF_ON,
-	.flags = VOTABLE,
+	.flags = VOTABLE | GCC_SM7150_TBU_FLAGS,
 };
 
 static struct gdsc hlos1_vote_mmnoc_mmu_tbu_sf_gdsc = {
@@ -2744,7 +2756,7 @@ static struct gdsc hlos1_vote_mmnoc_mmu_tbu_sf_gdsc = {
 		.name = "hlos1_vote_mmnoc_mmu_tbu_sf_gdsc",
 	},
 	.pwrsts = PWRSTS_OFF_ON,
-	.flags = VOTABLE,
+	.flags = VOTABLE | GCC_SM7150_TBU_FLAGS,
 };
 
 static struct clk_hw *gcc_sm7150_hws[] = {

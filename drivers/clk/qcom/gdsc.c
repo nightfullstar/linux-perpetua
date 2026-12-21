@@ -303,6 +303,14 @@ static int gdsc_enable(struct generic_pm_domain *domain)
 	struct gdsc *sc = domain_to_gdsc(domain);
 	int ret;
 
+	/* sweet_k6a round 12d: trace the GPU GDSCs (debug only). */
+	bool gpu_trace = sc->pd.name && (!strcmp(sc->pd.name, "cx_gdsc") || !strcmp(sc->pd.name, "gx_gdsc"));
+
+	if (gpu_trace) {
+		pr_emerg("GMUDBG D0: gdsc_enable %s\n", sc->pd.name);
+		mdelay(15);
+	}
+
 	if (sc->pwrsts == PWRSTS_ON)
 		return gdsc_deassert_reset(sc);
 
@@ -319,6 +327,10 @@ static int gdsc_enable(struct generic_pm_domain *domain)
 	}
 
 	ret = gdsc_toggle_logic(sc, GDSC_ON, false);
+	if (gpu_trace) {
+		pr_emerg("GMUDBG D1: gdsc %s toggled on ret=%d\n", sc->pd.name, ret);
+		mdelay(15);
+	}
 	if (ret)
 		return ret;
 

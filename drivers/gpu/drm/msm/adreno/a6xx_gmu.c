@@ -19,6 +19,14 @@
 #include "msm_gpu_trace.h"
 #include "msm_mmu.h"
 
+/*
+ * sweet_k6a round 12d bring-up trace: one console line per step of the GMU
+ * power-up, each followed by a short delay so that the ramoops console holds
+ * the last step reached if the SoC hangs. Debug only.
+ */
+#include <linux/delay.h>
+#define GMUDBG(fmt, ...) do { pr_emerg("GMUDBG " fmt "\n", ##__VA_ARGS__); mdelay(15); } while (0)
+
 static void a6xx_gmu_fault(struct a6xx_gmu *gmu)
 {
 	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
@@ -647,13 +655,17 @@ static int a6xx_rpmh_start(struct a6xx_gmu *gmu)
 	int ret;
 	u32 val;
 
+	GMUDBG("P0: rpmh_start enter, pdc_sleep=%d", test_bit(GMU_STATUS_PDC_SLEEP, &gmu->status));
 	if (!test_and_clear_bit(GMU_STATUS_PDC_SLEEP, &gmu->status))
 		return 0;
 
+	GMUDBG("P1: write RSCC_CONTROL_REQ=2");
 	gmu_write(gmu, REG_A6XX_GMU_RSCC_CONTROL_REQ, BIT(1));
 
+	GMUDBG("P2: poll RSCC_CONTROL_ACK");
 	ret = gmu_poll_timeout(gmu, REG_A6XX_GMU_RSCC_CONTROL_ACK, val,
 		val & (1 << 1), 100, 10000);
+	GMUDBG("P3: RSCC_CONTROL_ACK ret=%d val=0x%x", ret, val);
 	if (ret) {
 		DRM_DEV_ERROR(gmu->dev, "Unable to power on the GPU RSC\n");
 		return ret;
@@ -667,6 +679,7 @@ static int a6xx_rpmh_start(struct a6xx_gmu *gmu)
 		return ret;
 	}
 
+	GMUDBG("P4: RSCC seq idle, RSCC_CONTROL_REQ=0");
 	gmu_write(gmu, REG_A6XX_GMU_RSCC_CONTROL_REQ, 0);
 
 	return 0;
@@ -748,6 +761,7 @@ static void a6xx_gmu_rpmh_init(struct a6xx_gmu *gmu)
 			return;
 	}
 
+	GMUDBG("I1: rpmh_init: first RSCC write (pdc_off=0x%x in_aop=%d)", pdc_in_aop ? 0 : pdc_address_offset, pdc_in_aop);
 	/* Disable SDE clock gating */
 	gmu_write_rscc(gmu, REG_A6XX_GPU_RSCC_RSC_STATUS0_DRV0, BIT(24));
 
@@ -789,6 +803,7 @@ static void a6xx_gmu_rpmh_init(struct a6xx_gmu *gmu)
 	if (pdc_in_aop)
 		goto setup_pdc;
 
+	GMUDBG("I2: rpmh_init: RSCC done, PDC seq writes");
 	/* Load PDC sequencer uCode for power up and power down sequence */
 	pdc_write(seqptr, REG_A6XX_PDC_GPU_SEQ_MEM_0, 0xfebea1e1);
 	pdc_write(seqptr, REG_A6XX_PDC_GPU_SEQ_MEM_0 + 1, 0xa5a4a3a2);
@@ -831,11 +846,13 @@ static void a6xx_gmu_rpmh_init(struct a6xx_gmu *gmu)
 
 	/* Setup GPU PDC */
 setup_pdc:
+	GMUDBG("I3: rpmh_init: PDC enable");
 	pdc_write(pdcptr, REG_A6XX_PDC_GPU_SEQ_START_ADDR, 0);
 	pdc_write(pdcptr, REG_A6XX_PDC_GPU_ENABLE_PDC, 0x80000001);
 
 	/* ensure no writes happen before the uCode is fully written */
 	wmb();
+	GMUDBG("I4: rpmh_init done");
 }
 
 /*
@@ -1007,10 +1024,14 @@ static int a6xx_gmu_fw_start(struct a6xx_gmu *gmu, unsigned int state)
 	/* Turn on TCM (Tightly Coupled Memory) retention */
 	if (adreno_is_a7xx(adreno_gpu))
 		a6xx_cx_misc_write(a6xx_gpu, REG_A7XX_CX_MISC_TCM_RET_CNTL, 1);
-	else if (!adreno_is_a8xx(adreno_gpu))
+	else if (!adreno_is_a8xx(adreno_gpu)) {
+		GMUDBG("F1: write GMU_GENERAL_7=1 (TCM retention)");
 		gmu_write(gmu, REG_A6XX_GMU_GENERAL_7, 1);
+	}
 
+	GMUDBG("F2: rpmh_start");
 	ret = a6xx_rpmh_start(gmu);
+	GMUDBG("F3: rpmh_start ret=%d", ret);
 	if (ret)
 		return ret;
 
@@ -1019,11 +1040,14 @@ static int a6xx_gmu_fw_start(struct a6xx_gmu *gmu, unsigned int state)
 			"GMU firmware is not loaded\n"))
 			return -ENOENT;
 
+		GMUDBG("F4: gmu_fw_load");
 		ret = a6xx_gmu_fw_load(gmu);
+		GMUDBG("F5: gmu_fw_load ret=%d", ret);
 		if (ret)
 			return ret;
 	}
 
+	GMUDBG("F6: CM3 init result/boot config, HFI table");
 	/* Clear init result to make sure we are getting a fresh value */
 	gmu_write(gmu, REG_A6XX_GMU_CM3_FW_INIT_RESULT, 0);
 	gmu_write(gmu, REG_A6XX_GMU_CM3_BOOT_CONFIG, 0x02);
@@ -1098,23 +1122,31 @@ static int a6xx_gmu_fw_start(struct a6xx_gmu *gmu, unsigned int state)
 			FIELD_PREP(GENMASK(31, 29), 2));
 
 	/* Set up the lowest idle level on the GMU */
+	GMUDBG("F7: power_config");
 	a6xx_gmu_power_config(gmu);
 
+	GMUDBG("F8: gmu_start (CM3 out of reset)");
 	ret = a6xx_gmu_start(gmu);
+	GMUDBG("F9: gmu_start ret=%d", ret);
 	if (ret)
 		return ret;
 
 	if (gmu->legacy) {
+		GMUDBG("F10: gfx_rail_on");
 		ret = a6xx_gmu_gfx_rail_on(gmu);
+		GMUDBG("F11: gfx_rail_on ret=%d; sptprac_enable", ret);
 		if (ret)
 			return ret;
 
 		ret = a6xx_sptprac_enable(gmu);
+		GMUDBG("F12: sptprac_enable ret=%d", ret);
 		if (ret)
 			return ret;
 	}
 
+	GMUDBG("F13: gmu_hfi_start");
 	ret = a6xx_gmu_hfi_start(gmu);
+	GMUDBG("F14: gmu_hfi_start ret=%d", ret);
 	if (ret)
 		return ret;
 
@@ -1380,20 +1412,37 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
 
 	gmu->hung = false;
 
+	GMUDBG("R0: gmu_resume enter (legacy=%d)", gmu->legacy);
 	/* Turn on the resources */
-	pm_runtime_get_sync(gmu->dev);
+	ret = pm_runtime_get_sync(gmu->dev);
+	GMUDBG("R1: pm_runtime_get_sync(gmu) ret=%d (cx_gdsc)", ret);
 
-	a6xx_gmu_gxpd_get(gmu);
+	ret = a6xx_gmu_gxpd_get(gmu);
+	GMUDBG("R2: gxpd_get ret=%d", ret);
 
 	/* Use a known rate to bring up the GMU */
 	clk_set_rate(gmu->core_clk, 200000000);
 	clk_set_rate(gmu->hub_clk, adreno_is_a740_family(adreno_gpu) ?
 		     200000000 : 150000000);
-	ret = clk_bulk_prepare_enable(gmu->nr_clocks, gmu->clocks);
-	if (ret)
-		goto rpm_put;
+	GMUDBG("R3: core_clk rate %lu", clk_get_rate(gmu->core_clk));
+	{
+		int i;
+
+		for (i = 0; i < gmu->nr_clocks; i++) {
+			GMUDBG("R4.%d: enable clk %s", i, gmu->clocks[i].id);
+			ret = clk_prepare_enable(gmu->clocks[i].clk);
+			if (ret) {
+				GMUDBG("R4.%d: clk %s ret=%d", i, gmu->clocks[i].id, ret);
+				while (--i >= 0)
+					clk_disable_unprepare(gmu->clocks[i].clk);
+				goto rpm_put;
+			}
+		}
+	}
+	GMUDBG("R5: clocks on");
 
 	ret = a6xx_gmu_secure_init(a6xx_gpu);
+	GMUDBG("R6: secure_init ret=%d", ret);
 	if (ret)
 		goto disable_clk;
 
@@ -1401,7 +1450,9 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
 	a8xx_gpu_get_slice_info(gpu);
 
 	/* Set the bus quota to a reasonable value for boot */
+	GMUDBG("R7: set_initial_bw");
 	a6xx_gmu_set_initial_bw(gpu, gmu);
+	GMUDBG("R8: initial bw set");
 
 	if (adreno_is_a8xx(adreno_gpu)) {
 		/*
@@ -1415,9 +1466,12 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
 	}
 
 	/* Enable the GMU interrupt */
+	GMUDBG("R9: first GMU write AO_HOST_INTERRUPT_CLR");
 	gmu_write(gmu, REG_A6XX_GMU_AO_HOST_INTERRUPT_CLR, ~0);
+	GMUDBG("R10: AO_HOST_INTERRUPT_MASK");
 	gmu_write(gmu, REG_A6XX_GMU_AO_HOST_INTERRUPT_MASK, ~A6XX_GMU_IRQ_MASK);
 	enable_irq(gmu->gmu_irq);
+	GMUDBG("R11: gmu irq on; first GMU read GENERAL_7=0x%x", gmu_read(gmu, REG_A6XX_GMU_GENERAL_7));
 
 	/* Check to see if we are doing a cold or warm boot */
 	if (adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu)) {
@@ -1434,11 +1488,14 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
 		status = GMU_COLD_BOOT;
 	}
 
+	GMUDBG("R12: fw_start (%s boot)", status == GMU_WARM_BOOT ? "warm" : "cold");
 	ret = a6xx_gmu_fw_start(gmu, status);
+	GMUDBG("R13: fw_start ret=%d", ret);
 	if (ret)
 		goto disable_irq;
 
 	ret = a6xx_hfi_start(gmu, status);
+	GMUDBG("R14: hfi_start ret=%d", ret);
 	if (ret)
 		goto disable_irq;
 
@@ -1452,6 +1509,7 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
 
 	/* Set the GPU to the current freq */
 	a6xx_gmu_set_initial_freq(gpu, gmu);
+	GMUDBG("R15: gmu_resume done");
 
 	return 0;
 
