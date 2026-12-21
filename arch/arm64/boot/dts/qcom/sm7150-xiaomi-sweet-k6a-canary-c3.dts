@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Xiaomi Redmi Note 12 Pro 4G (sweet_k6a): diagnostic "canary" C3, the
+ * display stage. Not for upstream. B6 (CPU bandwidth votes, i2c1, the boot
+ * framebuffer's interconnect vote, TBU GDSCs on) plus the display clock
+ * controller, MDSS/DPU/DSI with the K6 38 0e 0b panel, and the touch bus.
+ * The display clock controller, msm, the panel and the touch driver are
+ * modules that /init loads only after USB is up, so the boot picture and
+ * fbcon stay on simple-framebuffer until then.
+ */
+
+#include "sm7150-xiaomi-sweet-k6a-canary-b6.dts"
+
+/*
+ * The bootloader scans its picture out through the SMMU (MDP stream 0x800).
+ * Stock reserves 0x9c000000 + 0x1700000 (cont_splash_region). Mapped 1:1 in
+ * the MDSS DMA domain from the moment the SMMU attaches it, so the stream
+ * does not fault before msm resets or takes over the display; naming it in
+ * &mdss memory-region also marks the display as handed over running.
+ */
+&cont_splash_mem {
+	reg = <0x0 0x9c000000 0x0 0x1700000>;
+	iommu-addresses = <&mdss 0x0 0x9c000000 0x0 0x1700000>;
+};
+
+&dispcc {
+	status = "okay";
+};
+
+&mdss {
+	memory-region = <&cont_splash_mem>;
+	status = "okay";
+};
+
+/* Goodix GT9896 at 0x5d (stock gt9896@5d); its driver is a module here. */
+&i2c7 {
+	status = "okay";
+};

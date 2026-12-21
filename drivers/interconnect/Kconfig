@@ -4,6 +4,14 @@ menuconfig INTERCONNECT
 	help
 	  Support for management of the on-chip interconnects.
 
+config INTERCONNECT_CANARY_KEEP_BOOT_VOTES
+	bool "Bring-up aid: never drop the boot-time bandwidth votes"
+	help
+	  A bring-up aid. The interconnect core skips sync_state, so the
+	  maximum votes held for the bootloader's users stay forever. Use
+	  it to tell whether a hang after sync_state comes from dropped
+	  bandwidth. Say N.
+
 	  This framework is designed to provide a generic interface for
 	  managing the interconnects in a SoC.
 

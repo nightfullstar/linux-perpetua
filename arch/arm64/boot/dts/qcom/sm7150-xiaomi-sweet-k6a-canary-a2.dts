@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Xiaomi Redmi Note 12 Pro 4G (sweet_k6a): diagnostic "canary" A2.
+ * Not for upstream. Canary A without CPU bandwidth votes.
+ */
+
+#include "sm7150-xiaomi-sweet-k6a-canary-a.dts"
+#include "sm7150-xiaomi-sweet-k6a-canary-nocpubw.dtsi"

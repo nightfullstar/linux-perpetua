@@ -232,6 +232,10 @@ int rpmh_read(const struct device *dev, struct tcs_cmd *cmd)
 	DEFINE_RPMH_MSG_ONSTACK(dev, RPMH_ACTIVE_ONLY_STATE, &compl, rpm_msg);
 	int ret;
 
+	if (IS_ENABLED(CONFIG_QCOM_RPMH_CANARY_NO_READ) ||
+	    ctrlr_to_drv(get_rpmh_ctrlr(dev))->no_read)
+		return -EOPNOTSUPP;
+
 	ret = __fill_rpmh_msg(&rpm_msg, RPMH_ACTIVE_ONLY_STATE, cmd, 1, true);
 	if (ret)
 		return ret;
@@ -241,6 +245,8 @@ int rpmh_read(const struct device *dev, struct tcs_cmd *cmd)
 		return ret;
 
 	ret = wait_for_completion_timeout(&compl, RPMH_TIMEOUT_MS);
+	if (IS_ENABLED(CONFIG_QCOM_RPMH_CANARY_TIMEOUT_PANIC) && !ret)
+		panic("rpmh: read of %#x timed out", cmd[0].addr);
 	cmd[0].data = rpm_msg.cmd[0].data;
 
 	return (ret > 0) ? 0 : -ETIMEDOUT;
@@ -305,6 +311,8 @@ int rpmh_write(const struct device *dev, enum rpmh_state state,
 		return ret;
 
 	ret = wait_for_completion_timeout(&compl, RPMH_TIMEOUT_MS);
+	if (IS_ENABLED(CONFIG_QCOM_RPMH_CANARY_TIMEOUT_PANIC) && !ret)
+		panic("rpmh: write of %#x timed out", cmd[0].addr);
 	WARN_ON(!ret);
 	return (ret > 0) ? 0 : -ETIMEDOUT;
 }
@@ -422,6 +430,9 @@ int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
 			 * the completion that we're going to free once
 			 * we've returned from this function.
 			 */
+			if (IS_ENABLED(CONFIG_QCOM_RPMH_CANARY_TIMEOUT_PANIC))
+				panic("rpmh: batch request %d (addr %#x) timed out",
+				      i, rpm_msgs[i].msg.cmds[0].addr);
 			WARN_ON(1);
 			ret = -ETIMEDOUT;
 			goto exit;

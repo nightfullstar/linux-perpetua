@@ -119,6 +119,7 @@ struct rsc_ver {
  */
 struct rsc_drv {
 	const char *name;
+	bool no_read;
 	void __iomem *base;
 	void __iomem *tcs_base;
 	int id;

@@ -1226,6 +1226,11 @@ void icc_sync_state(struct device *dev)
 	if (count < providers_count)
 		return;
 
+	if (IS_ENABLED(CONFIG_INTERCONNECT_CANARY_KEEP_BOOT_VOTES)) {
+		pr_emerg("interconnect: canary: keeping the boot votes, no sync_state\n");
+		return;
+	}
+
 	mutex_lock(&icc_lock);
 	mutex_lock(&icc_bw_lock);
 	synced_state = true;

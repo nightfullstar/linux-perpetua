@@ -2153,8 +2153,11 @@ static int a6xx_gmu_pm_resume(struct msm_gpu *gpu)
 
 	trace_msm_gpu_resume(0);
 
+	pr_emerg("GMUDBG G0: a6xx_gmu_pm_resume enter\n");
+	mdelay(15);
 	mutex_lock(&a6xx_gpu->gmu.lock);
 	ret = a6xx_gmu_resume(a6xx_gpu);
+	pr_emerg("GMUDBG G1: a6xx_gmu_resume ret=%d\n", ret);
 	if (!ret && a6xx_gpu->gmu.hung) {
 		/*
 		 * A840's GMU fails the DCVS calibration of the first GPU level

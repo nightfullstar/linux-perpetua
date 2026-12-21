@@ -65,6 +65,15 @@ config PSTORE_FTRACE
 
 	  If unsure, say N.
 
+config PSTORE_RAM_CANARY_VERBOSE
+	bool "Bring-up aid: log what each RAM zone held at boot"
+	depends on PSTORE_RAM
+	help
+	  A bring-up aid. ramoops logs at info level whether each zone
+	  held a valid, empty or foreign buffer at boot, with its
+	  signature, so a lost log can be told apart from a wiped one.
+	  Say N.
+
 config PSTORE_RAM
 	tristate "Log panic/oops to a RAM buffer"
 	depends on PSTORE

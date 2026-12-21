@@ -20,7 +20,11 @@ allOf:
 
 properties:
   compatible:
-    const: qcom,pm7250b-charger
+    oneOf:
+      - const: qcom,pm7250b-charger
+      - items:
+          - const: qcom,pm6150-charger
+          - const: qcom,pm7250b-charger
 
   reg:
     maxItems: 1

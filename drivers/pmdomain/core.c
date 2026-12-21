@@ -3711,6 +3711,11 @@ void of_genpd_sync_state(struct device_node *np)
 	if (!np)
 		return;
 
+	if (IS_ENABLED(CONFIG_PM_GENERIC_DOMAINS_CANARY_KEEP_BOOT_ON)) {
+		pr_emerg("genpd: canary: %pOF sync_state, keeping its boot-on domains on\n", np);
+		return;
+	}
+
 	mutex_lock(&gpd_list_lock);
 	list_for_each_entry(genpd, &gpd_list, gpd_list_node) {
 		if (genpd->provider == of_fwnode_handle(np)) {
@@ -3742,6 +3747,8 @@ static void genpd_provider_sync_state(struct device *dev)
 		break;
 
 	case GENPD_SYNC_STATE_SIMPLE:
+		if (IS_ENABLED(CONFIG_PM_GENERIC_DOMAINS_CANARY_KEEP_BOOT_ON))
+			break;
 		genpd_lock(genpd);
 		genpd->stay_on = false;
 		genpd_power_off(genpd, false, 0);

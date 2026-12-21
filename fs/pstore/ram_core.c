@@ -21,6 +21,12 @@
 
 #include "ram_internal.h"
 
+#ifdef CONFIG_PSTORE_RAM_CANARY_VERBOSE
+/* Bring-up aid: show what each zone held at boot. */
+#undef pr_debug
+#define pr_debug pr_info
+#endif
+
 /**
  * struct persistent_ram_buffer - persistent circular RAM buffer
  *

@@ -25,6 +25,14 @@
 
 #define MIN_IB_BW	400000000UL /* Min ib vote 400MB */
 
+/*
+ * -1: the SoC's default; 0: reset the MDSS core at probe (the boot picture
+ * goes); 1: keep the bootloader's stream until msm takes the display over.
+ */
+static int mdss_late_reset = -1;
+module_param_named(late_reset, mdss_late_reset, int, 0444);
+MODULE_PARM_DESC(late_reset, "MDSS core reset at takeover instead of probe (-1 = SoC default)");
+
 struct msm_mdss_data {
 	u32 reg_bus_bw;
 };
@@ -412,6 +420,10 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 			  of_device_is_compatible(pdev->dev.of_node, "qcom,sm8750-mdss");
 	int ret;
 	int irq;
+
+	if (mdss_late_reset >= 0)
+		late_reset = mdss_late_reset;
+	dev_info(&pdev->dev, "core reset %s\n", late_reset ? "at takeover" : "at probe");
 
 	if (!late_reset) {
 		ret = msm_mdss_reset(&pdev->dev);

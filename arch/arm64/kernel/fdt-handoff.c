@@ -24,6 +24,10 @@
 #include <linux/types.h>
 #include <asm/processor.h>
 #include <asm/setup.h>
+#ifdef CONFIG_ARM64_FDT_HANDOFF_RESET
+#include <linux/arm-smccc.h>
+#include <uapi/linux/psci.h>
+#endif
 
 #define FDT_HANDOFF_CAPACITY	(2 * 1024 * 1024)
 #define FDT_HANDOFF_MAX_RANGES	256
@@ -851,6 +855,18 @@ void * __init fdt_handoff(const void *stock, phys_addr_t kernel_start,
 				      fdt_handoff_output, &fdt_handoff_work,
 				      kernel_start, kernel_end);
 
+#ifdef CONFIG_ARM64_FDT_HANDOFF_RESET
+	if (ret) {
+		struct arm_smccc_res res;
+
+		/*
+		 * No PSCI conduit is known this early. The devices this aid is
+		 * meant for take PSCI calls through SMC.
+		 */
+		arm_smccc_smc(PSCI_0_2_FN_SYSTEM_RESET, 0, 0, 0, 0, 0, 0, 0,
+			      &res);
+	}
+#endif
 	if (ret == -FDT_ERR_NOTFOUND)
 		return NULL;
 	if (ret) {
