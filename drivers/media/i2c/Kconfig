@@ -535,6 +535,16 @@ config VIDEO_OV02A10
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov02a10.
 
+config VIDEO_OV02B1B
+	tristate "OmniVision OV02B1B sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OV02B1B 2MP camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov02b1b.
+
 config VIDEO_OV02E10
 	tristate "OmniVision OV02E10 sensor support"
 	select V4L2_CCI_I2C
@@ -606,6 +616,24 @@ config VIDEO_OV16A1Q
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov16a1q.
+
+config VIDEO_S5KHM2
+	tristate "Samsung S5KHM2 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  Video4Linux2 sensor driver for Samsung S5KHM2 (sweet_k6a AAC wide).
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5khm2.
+
+config VIDEO_S5K4H7
+	tristate "Samsung S5K4H7 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  Video4Linux2 sensor driver for Samsung S5K4H7 (sweet_k6a Sunny ultra).
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5k4h7.
 
 config VIDEO_OV2640
 	tristate "OmniVision OV2640 sensor support"
@@ -1009,16 +1037,6 @@ config VIDEO_S5KGNJ
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5kgnj.
-
-config VIDEO_S5KHM2
-	tristate "Samsung S5KHM2 sensor support"
-	select V4L2_CCI_I2C
-	help
-	  This is a V4L2 sensor driver for the Samsung S5KHM2 108MP raw
-	  camera sensor on a MIPI C-PHY link.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called s5khm2.
 
 config VIDEO_S5KJN1
 	tristate "Samsung S5KJN1 sensor support"

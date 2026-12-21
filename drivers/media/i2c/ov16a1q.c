@@ -3,7 +3,10 @@
  * OmniVision OV16A1Q image sensor driver
  *
  * Register tables are the Nubia RedMagic 11 Pro (nx809j) stock module
- * settings for its front camera. Driver structure follows imx890.c.
+ * settings for its front camera; the init table and the 2304x1728 mode
+ * table are now the sweet_k6a stock module tables
+ * (sweet_sunny_ov16a1q_front.bin).
+ * Driver structure follows imx890.c.
  */
 
 #include <linux/clk.h>
@@ -20,11 +23,12 @@
 #include <media/v4l2-fwnode.h>
 
 /*
- * The binned mode sends 800 Mbit/s per lane (MIPI period register 0x4837
- * = 20), a 400 MHz DDR link clock: 320 Mpixel/s of 10 bits over four lanes
+ * The binned mode sends about 726.4 Mbit/s per lane (MIPI period register
+ * 0x4837 = 0x16), a 363.2 MHz DDR link clock: 290.56 Mpixel/s of 10 bits
+ * over four lanes
  */
-#define OV16A1Q_PIXEL_RATE		320000000ULL
-#define OV16A1Q_LINK_FREQ_400MHZ	(400 * HZ_PER_MHZ)
+#define OV16A1Q_PIXEL_RATE		290560000ULL
+#define OV16A1Q_LINK_FREQ_363_2MHZ	363200000LL
 #define OV16A1Q_MCLK_FREQ_19_2MHZ	(19200 * HZ_PER_KHZ)
 #define OV16A1Q_DATA_LANES		4
 
@@ -54,7 +58,7 @@
 #define to_ov16a1q(_sd)			container_of(_sd, struct ov16a1q, sd)
 
 static const s64 ov16a1q_link_freq_menu[] = {
-	OV16A1Q_LINK_FREQ_400MHZ,
+	OV16A1Q_LINK_FREQ_363_2MHZ,
 };
 
 struct ov16a1q_reg_list {
@@ -103,6 +107,7 @@ struct ov16a1q {
 
 /* Global init, after the software reset */
 static const struct cci_reg_sequence ov16a1q_init[] = {
+	{ CCI_REG8(0x0103), 0x01 },
 	{ CCI_REG8(0x0102), 0x00 },
 	{ CCI_REG8(0x0301), 0x48 },
 	{ CCI_REG8(0x0302), 0x31 },
@@ -223,8 +228,8 @@ static const struct cci_reg_sequence ov16a1q_init[] = {
 	{ CCI_REG8(0x380f), 0x51 },
 	{ CCI_REG8(0x3814), 0x11 },
 	{ CCI_REG8(0x3815), 0x11 },
-	{ CCI_REG8(0x3820), 0x04 },
-	{ CCI_REG8(0x3821), 0x02 },
+	{ CCI_REG8(0x3820), 0x00 },
+	{ CCI_REG8(0x3821), 0x06 },
 	{ CCI_REG8(0x3822), 0x00 },
 	{ CCI_REG8(0x3823), 0x04 },
 	{ CCI_REG8(0x3837), 0x10 },
@@ -269,11 +274,11 @@ static const struct cci_reg_sequence ov16a1q_init[] = {
 	{ CCI_REG8(0x4806), 0x40 },
 	{ CCI_REG8(0x480e), 0x00 },
 	{ CCI_REG8(0x4815), 0x2b },
-	{ CCI_REG8(0x481b), 0x3c },
+	{ CCI_REG8(0x481b), 0x36 },
 	{ CCI_REG8(0x4833), 0x18 },
 	{ CCI_REG8(0x4837), 0x08 },
 	{ CCI_REG8(0x484b), 0x07 },
-	{ CCI_REG8(0x4850), 0x40 },
+	{ CCI_REG8(0x4850), 0x41 },
 	{ CCI_REG8(0x4860), 0x00 },
 	{ CCI_REG8(0x4861), 0xec },
 	{ CCI_REG8(0x4864), 0x00 },
@@ -656,14 +661,12 @@ static const struct cci_reg_sequence ov16a1q_init[] = {
 	{ CCI_REG8(0x5d36), 0x00 },
 	{ CCI_REG8(0x5d37), 0x04 },
 	{ CCI_REG8(0x5d4a), 0x00 },
-	{ CCI_REG8(0x5d4c), 0x00 },
-	{ CCI_REG8(0x4800), 0x64 },
 };
 
 static const struct cci_reg_sequence ov16a1q_2304x1728_mode[] = {
-	{ CCI_REG8(0x0305), 0xe1 },
+	{ CCI_REG8(0x0305), 0xc6 },
 	{ CCI_REG8(0x0307), 0x01 },
-	{ CCI_REG8(0x4837), 0x14 },
+	{ CCI_REG8(0x4837), 0x16 },
 	{ CCI_REG8(0x0329), 0x01 },
 	{ CCI_REG8(0x0344), 0x01 },
 	{ CCI_REG8(0x0345), 0x77 },
@@ -672,16 +675,16 @@ static const struct cci_reg_sequence ov16a1q_2304x1728_mode[] = {
 	{ CCI_REG8(0x360a), 0x69 },
 	{ CCI_REG8(0x361a), 0x8b },
 	{ CCI_REG8(0x361e), 0x30 },
-	{ CCI_REG8(0x3639), 0xa6 },
-	{ CCI_REG8(0x363a), 0xaa },
-	{ CCI_REG8(0x3642), 0xa8 },
+	{ CCI_REG8(0x3639), 0x93 },
+	{ CCI_REG8(0x363a), 0x99 },
+	{ CCI_REG8(0x3642), 0x98 },
 	{ CCI_REG8(0x3654), 0x8a },
 	{ CCI_REG8(0x3656), 0x0c },
 	{ CCI_REG8(0x3663), 0x00 },
-	{ CCI_REG8(0x370e), 0xa5 },
-	{ CCI_REG8(0x3712), 0x59 },
-	{ CCI_REG8(0x3713), 0x40 },
-	{ CCI_REG8(0x3714), 0xe4 },
+	{ CCI_REG8(0x370e), 0x05 },
+	{ CCI_REG8(0x3712), 0x08 },
+	{ CCI_REG8(0x3713), 0xc0 },
+	{ CCI_REG8(0x3714), 0xe2 },
 	{ CCI_REG8(0x37d0), 0x02 },
 	{ CCI_REG8(0x37d1), 0x10 },
 	{ CCI_REG8(0x37db), 0x04 },
@@ -693,11 +696,11 @@ static const struct cci_reg_sequence ov16a1q_2304x1728_mode[] = {
 	{ CCI_REG8(0x380d), 0x52 },
 	{ CCI_REG8(0x380e), 0x0f },
 	{ CCI_REG8(0x380f), 0x50 },
-	{ CCI_REG8(0x3814), 0x11 },
+	{ CCI_REG8(0x3814), 0x22 },
 	{ CCI_REG8(0x3815), 0x22 },
-	{ CCI_REG8(0x3820), 0x05 },
-	{ CCI_REG8(0x3821), 0x02 },
-	{ CCI_REG8(0x3822), 0x01 },
+	{ CCI_REG8(0x3820), 0x01 },
+	{ CCI_REG8(0x3821), 0x0c },
+	{ CCI_REG8(0x3822), 0x00 },
 	{ CCI_REG8(0x383c), 0x22 },
 	{ CCI_REG8(0x383f), 0x33 },
 	{ CCI_REG8(0x4015), 0x02 },
@@ -705,38 +708,38 @@ static const struct cci_reg_sequence ov16a1q_2304x1728_mode[] = {
 	{ CCI_REG8(0x4017), 0x00 },
 	{ CCI_REG8(0x4018), 0x07 },
 	{ CCI_REG8(0x401b), 0x1f },
-	{ CCI_REG8(0x401f), 0x38 },
+	{ CCI_REG8(0x401f), 0xfe },
 	{ CCI_REG8(0x4500), 0x20 },
-	{ CCI_REG8(0x4501), 0x6f },
+	{ CCI_REG8(0x4501), 0x6a },
 	{ CCI_REG8(0x4502), 0xe4 },
 	{ CCI_REG8(0x4e05), 0x04 },
 	{ CCI_REG8(0x4e11), 0x06 },
-	{ CCI_REG8(0x4e1d), 0x30 },
-	{ CCI_REG8(0x4e26), 0x39 },
+	{ CCI_REG8(0x4e1d), 0x25 },
+	{ CCI_REG8(0x4e26), 0x44 },
 	{ CCI_REG8(0x4e29), 0x6d },
-	{ CCI_REG8(0x5000), 0x29 },
-	{ CCI_REG8(0x5001), 0xc2 },
-	{ CCI_REG8(0x5003), 0xc2 },
-	{ CCI_REG8(0x5820), 0xc0 },
-	{ CCI_REG8(0x5854), 0x01 },
+	{ CCI_REG8(0x5000), 0x09 },
+	{ CCI_REG8(0x5001), 0x42 },
+	{ CCI_REG8(0x5003), 0x42 },
+	{ CCI_REG8(0x5820), 0xc5 },
+	{ CCI_REG8(0x5854), 0x00 },
 	{ CCI_REG8(0x5bd0), 0x19 },
-	{ CCI_REG8(0x5c0e), 0x11 },
-	{ CCI_REG8(0x5c11), 0x01 },
-	{ CCI_REG8(0x5c16), 0x02 },
+	{ CCI_REG8(0x5c0e), 0x13 },
+	{ CCI_REG8(0x5c11), 0x00 },
+	{ CCI_REG8(0x5c16), 0x01 },
 	{ CCI_REG8(0x5c17), 0x00 },
 	{ CCI_REG8(0x5c1a), 0x00 },
 	{ CCI_REG8(0x5c1b), 0x00 },
-	{ CCI_REG8(0x5c21), 0x10 },
+	{ CCI_REG8(0x5c21), 0x08 },
 	{ CCI_REG8(0x5c22), 0x08 },
-	{ CCI_REG8(0x5c23), 0x04 },
-	{ CCI_REG8(0x5c24), 0x0c },
-	{ CCI_REG8(0x5c25), 0x04 },
-	{ CCI_REG8(0x5c26), 0x0c },
+	{ CCI_REG8(0x5c23), 0x02 },
+	{ CCI_REG8(0x5c24), 0x06 },
+	{ CCI_REG8(0x5c25), 0x02 },
+	{ CCI_REG8(0x5c26), 0x06 },
 	{ CCI_REG8(0x5c27), 0x02 },
 	{ CCI_REG8(0x5c28), 0x06 },
 	{ CCI_REG8(0x5c29), 0x02 },
 	{ CCI_REG8(0x5c2a), 0x06 },
-	{ CCI_REG8(0x5c2b), 0x01 },
+	{ CCI_REG8(0x5c2b), 0x00 },
 	{ CCI_REG8(0x5c2c), 0x00 },
 	{ CCI_REG8(0x5d01), 0x07 },
 	{ CCI_REG8(0x5d08), 0x08 },
@@ -755,7 +758,6 @@ static const struct cci_reg_sequence ov16a1q_2304x1728_mode[] = {
 	{ CCI_REG8(0x3501), 0x0f },
 	{ CCI_REG8(0x3502), 0x48 },
 	{ CCI_REG8(0x3508), 0x01 },
-	{ CCI_REG8(0x3509), 0x00 },
 };
 
 static const struct ov16a1q_mode ov16a1q_supported_modes[] = {
@@ -892,6 +894,41 @@ error_free_hdlr:
 	return ret;
 }
 
+/* Debug: read back key registers after streaming was enabled */
+static void ov16a1q_log_readback(struct ov16a1q *ov16a1q)
+{
+	static const struct {
+		u16 addr;
+		const char *name;
+	} regs[] = {
+		{ 0x0100, "mode_select" },
+		{ 0x0305, "pll_mult" },
+		{ 0x3814, "x_odd_inc" },
+		{ 0x4800, "mipi_ctrl00" },
+		{ 0x4837, "mipi_period" },
+		{ 0x3808, "out_w_h" },
+		{ 0x3809, "out_w_l" },
+		{ 0x380a, "out_h_h" },
+		{ 0x380b, "out_h_l" },
+	};
+	char buf[256];
+	int len = 0;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++) {
+		u64 val = 0;
+		int ret = cci_read(ov16a1q->regmap, CCI_REG8(regs[i].addr), &val, NULL);
+
+		if (ret)
+			len += scnprintf(buf + len, sizeof(buf) - len, " 0x%04x=ERR%d",
+					regs[i].addr, ret);
+		else
+			len += scnprintf(buf + len, sizeof(buf) - len, " 0x%04x=0x%02llx",
+					regs[i].addr, val);
+	}
+	dev_info(ov16a1q->dev, "ov16a1q readback after stream on:%s\n", buf);
+}
+
 static int ov16a1q_enable_streams(struct v4l2_subdev *sd,
 				  struct v4l2_subdev_state *state, u32 pad,
 				  u64 streams_mask)
@@ -923,6 +960,9 @@ static int ov16a1q_enable_streams(struct v4l2_subdev *sd,
 		  OV16A1Q_MODE_STREAMING, &ret);
 	if (ret)
 		goto error;
+
+	msleep(20);
+	ov16a1q_log_readback(ov16a1q);
 
 	return 0;
 
