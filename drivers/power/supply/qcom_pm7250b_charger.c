@@ -16,11 +16,13 @@
  * enabled.
  *
  * The PM6150 has the same SMB5 block, but its bootloader leaves the input
- * limit at 500 mA. On that chip only, the driver sets the input limit to
- * what the source offers (USB PD contract, Type-C current or the detected
- * charger type) and keeps automatic input current limiting on. The battery
- * current stays at the bootloader's value. The hardware temperature
- * protection (JEITA) and the float voltage are left as found.
+ * limit at 500 mA and an input voltage window that rejects a 9 V USB PD
+ * contract. On that chip only, the driver sets the input limit to what the
+ * source offers (USB PD contract, Type-C current or the detected charger
+ * type), selects the voltage window of the PD contract and keeps automatic
+ * input current limiting on. The battery current stays at the bootloader's
+ * value. The hardware temperature protection (JEITA) and the float voltage
+ * are left as found.
  */
 
 #include <linux/bits.h>
@@ -70,6 +72,11 @@
 #define POWER_PATH_STATUS		0x10b
 #define  USE_USBIN_BIT			BIT(4)
 #define  VALID_INPUT_POWER_SRC_BIT	BIT(0)
+#define DCDC_FSW_SEL			0x150
+#define  DCDC_FSW_600KHZ		15
+#define  DCDC_FSW_800KHZ		11
+#define  DCDC_FSW_1050KHZ		8
+#define  DCDC_FSW_1200KHZ		7
 
 /* USBIN_BASE = CHGR_BASE + 0x300 */
 #define APSD_STATUS			0x307
@@ -85,6 +92,12 @@
 #define  USBIN_PLUGIN_RT_STS_BIT	BIT(4)
 #define CMD_ICL_OVERRIDE		0x342
 #define  ICL_OVERRIDE_BIT		BIT(0)
+#define USBIN_ADAPTER_ALLOW_OVERRIDE	0x344
+#define  ALLOW_FORCE_NULL		0
+#define  ALLOW_FORCE_5V			BIT(0)
+#define  ALLOW_FORCE_9V			BIT(1)
+#define  ALLOW_FORCE_12V		BIT(2)
+#define  ALLOW_CONTINUOUS		BIT(3)
 #define USBIN_LOAD_CFG			0x365
 #define  ICL_OVERRIDE_AFTER_APSD_BIT	BIT(4)
 #define USBIN_ICL_OPTIONS		0x366
@@ -93,6 +106,7 @@
 #define USBIN_AICL_OPTIONS_CFG		0x380
 #define  USBIN_AICL_PERIODIC_RERUN_BIT	BIT(4)
 #define  USBIN_AICL_EN_BIT		BIT(2)
+#define USBIN_CONT_AICL_THRESHOLD	0x384
 
 /* FAST_CHARGE_CURRENT_CFG and USBIN_CURRENT_LIMIT_CFG count in 50 mA steps */
 #define CURRENT_SCALE_FACTOR		50000
@@ -103,7 +117,19 @@
 #define ICL_CDP_UA			1500000
 #define ICL_DCP_UA			2000000
 
+#define VBUS_5V_UV			5000000
+#define VBUS_9V_UV			9000000
+#define VBUS_12V_UV			12000000
+
+/* Continuous AICL threshold: 100 mV steps from 4 V, 200 mV steps from 5.6 V */
+#define CONT_AICL_HEADROOM_MV		1000
+#define CONT_AICL_MIN_MV		4000
+#define CONT_AICL_MAX_MV		11800
+#define CONT_AICL_RANGE2_MV		5600
+#define CONT_AICL_RANGE2_OFFSET		16
+
 #define TCPM_PSY_PREFIX			"tcpm-source-psy-"
+#define TCPM_ONLINE_FIXED		1
 #define INPUT_SYNC_MS			50
 #define APSD_RETRY_MS			1000
 #define APSD_MAX_RETRIES		5
@@ -138,8 +164,10 @@ struct pm7250b_chg {
 	struct notifier_block psy_nb;
 	struct delayed_work input_work;
 	u32 icl_ua;		/* input limit last written, 0 = none */
+	int vbus_uv;		/* PD voltage last applied, 0 = none */
+	unsigned int allow;	/* adapter allowance last written */
 	unsigned int apsd_retries;
-	unsigned int boot_icl, boot_load;
+	unsigned int boot_icl, boot_fsw, boot_cont_aicl, boot_load;
 	u32 fcc_max_ua;		/* battery current */
 };
 
@@ -320,6 +348,7 @@ static int pm7250b_chg_write(struct pm7250b_chg *chg, unsigned int off,
 /* What the Type-C port manager knows about the attached source */
 struct pm7250b_tcpm {
 	bool pd;
+	bool adjustable;	/* PPS or AVS contract in use */
 	int icl_ua;
 	int vbus_uv;
 };
@@ -353,6 +382,7 @@ static int pm7250b_tcpm_read(struct power_supply *psy, void *data)
 		return 0;
 
 	type = pm7250b_tcpm_get(psy, POWER_SUPPLY_PROP_USB_TYPE);
+	tcpm->adjustable = online != TCPM_ONLINE_FIXED;
 	tcpm->icl_ua = pm7250b_tcpm_get(psy, POWER_SUPPLY_PROP_CURRENT_NOW);
 	tcpm->vbus_uv = pm7250b_tcpm_get(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW);
 	/* TCPM reports the type before the first contract is in place */
@@ -390,6 +420,68 @@ static int pm7250b_apsd_icl(struct pm7250b_chg *chg, u32 *icl_ua)
 	return 0;
 }
 
+static unsigned int pm7250b_cont_aicl(int vbus_uv)
+{
+	int mv = clamp(vbus_uv / 1000 - CONT_AICL_HEADROOM_MV,
+		       CONT_AICL_MIN_MV, CONT_AICL_MAX_MV);
+
+	if (mv >= CONT_AICL_RANGE2_MV)
+		return (mv - CONT_AICL_RANGE2_MV) / 200 +
+		       CONT_AICL_RANGE2_OFFSET;
+	return (mv - CONT_AICL_MIN_MV) / 100;
+}
+
+/*
+ * Select the input voltage window and switching frequency for a USB PD
+ * contract, or hand both back when there is none. Lock held.
+ */
+static int pm7250b_set_vbus(struct pm7250b_chg *chg, int vbus_uv,
+			    bool adjustable)
+{
+	unsigned int allow, fsw, cont = chg->boot_cont_aicl;
+	int ret;
+
+	if (!vbus_uv) {
+		allow = ALLOW_FORCE_NULL;
+		fsw = chg->boot_fsw;
+	} else {
+		if (vbus_uv <= VBUS_5V_UV)
+			fsw = DCDC_FSW_600KHZ;
+		else if (vbus_uv < VBUS_9V_UV)
+			fsw = DCDC_FSW_800KHZ;
+		else if (vbus_uv < VBUS_12V_UV)
+			fsw = DCDC_FSW_1050KHZ;
+		else
+			fsw = DCDC_FSW_1200KHZ;
+
+		if (!adjustable && vbus_uv == VBUS_5V_UV) {
+			allow = ALLOW_FORCE_5V;
+		} else if (!adjustable && vbus_uv == VBUS_9V_UV) {
+			allow = ALLOW_FORCE_9V;
+		} else if (!adjustable && vbus_uv == VBUS_12V_UV) {
+			allow = ALLOW_FORCE_12V;
+		} else {
+			allow = ALLOW_CONTINUOUS;
+			cont = pm7250b_cont_aicl(vbus_uv);
+		}
+	}
+
+	if (vbus_uv == chg->vbus_uv && allow == chg->allow)
+		return 0;
+
+	ret = pm7250b_chg_write(chg, DCDC_FSW_SEL, fsw);
+	if (!ret)
+		ret = pm7250b_chg_write(chg, USBIN_CONT_AICL_THRESHOLD, cont);
+	if (!ret)
+		ret = pm7250b_chg_write(chg, USBIN_ADAPTER_ALLOW_OVERRIDE, allow);
+	if (ret)
+		return ret;
+
+	chg->vbus_uv = vbus_uv;
+	chg->allow = allow;
+	return 0;
+}
+
 /* Lock held */
 static int pm7250b_set_icl(struct pm7250b_chg *chg, u32 icl_ua)
 {
@@ -418,10 +510,10 @@ static void pm7250b_input_work(struct work_struct *work)
 	struct pm7250b_chg *chg = container_of(to_delayed_work(work),
 					       struct pm7250b_chg, input_work);
 	struct pm7250b_tcpm tcpm = {};
-	unsigned int stat;
+	unsigned int stat, prev_allow;
 	bool retry = false, changed;
 	u32 icl_ua = ICL_SDP_UA, prev_icl;
-	int ret;
+	int vbus_uv = 0, ret;
 
 	ret = pm7250b_chg_read(chg, USBIN_INT_RT_STS, &stat);
 	if (ret)
@@ -432,6 +524,7 @@ static void pm7250b_input_work(struct work_struct *work)
 
 		if (tcpm.pd) {
 			icl_ua = tcpm.icl_ua;
+			vbus_uv = tcpm.vbus_uv;
 		} else {
 			ret = pm7250b_apsd_icl(chg, &icl_ua);
 			if (ret == -EAGAIN && chg->apsd_retries < APSD_MAX_RETRIES) {
@@ -449,8 +542,17 @@ static void pm7250b_input_work(struct work_struct *work)
 
 	mutex_lock(&chg->lock);
 	prev_icl = chg->icl_ua;
-	ret = pm7250b_set_icl(chg, icl_ua);
-	changed = prev_icl != chg->icl_ua;
+	prev_allow = chg->allow;
+	/* Lower the current before moving the window, raise it after */
+	if (icl_ua < chg->icl_ua)
+		ret = pm7250b_set_icl(chg, icl_ua);
+	else
+		ret = 0;
+	if (!ret)
+		ret = pm7250b_set_vbus(chg, vbus_uv, tcpm.adjustable);
+	if (!ret)
+		ret = pm7250b_set_icl(chg, icl_ua);
+	changed = prev_icl != chg->icl_ua || prev_allow != chg->allow;
 	icl_ua = chg->icl_ua;
 	mutex_unlock(&chg->lock);
 
@@ -458,7 +560,8 @@ static void pm7250b_input_work(struct work_struct *work)
 		dev_err_ratelimited(chg->dev, "cannot set input limits: %d\n", ret);
 
 	if (changed) {
-		dev_info(chg->dev, "input limit %u mA\n", icl_ua / 1000);
+		dev_info(chg->dev, "input limit %u mA, PD %d mV\n",
+			 icl_ua / 1000, vbus_uv / 1000);
 		power_supply_changed(chg->psy);
 		mod_delayed_work(system_percpu_wq, &chg->limit_work,
 				 msecs_to_jiffies(CHG_STATUS_SETTLE_MS));
@@ -522,6 +625,7 @@ static void pm7250b_pm6150_restore(void *data)
 
 	pm7250b_chg_write(chg, USBIN_CURRENT_LIMIT_CFG, chg->boot_icl);
 	pm7250b_chg_write(chg, USBIN_LOAD_CFG, chg->boot_load);
+	pm7250b_set_vbus(chg, 0, false);
 	pm7250b_set_fcc(chg);
 }
 
@@ -545,6 +649,14 @@ static int pm7250b_pm6150_init(struct pm7250b_chg *chg)
 		ret = pm7250b_chg_read(chg, USBIN_CURRENT_LIMIT_CFG, &chg->boot_icl);
 	if (!ret)
 		ret = pm7250b_chg_read(chg, USBIN_LOAD_CFG, &chg->boot_load);
+	if (!ret)
+		ret = pm7250b_chg_read(chg, DCDC_FSW_SEL, &chg->boot_fsw);
+	if (!ret)
+		ret = pm7250b_chg_read(chg, USBIN_CONT_AICL_THRESHOLD,
+				       &chg->boot_cont_aicl);
+	if (!ret)
+		ret = pm7250b_chg_write(chg, USBIN_ADAPTER_ALLOW_OVERRIDE,
+					ALLOW_FORCE_NULL);
 	if (!ret)
 		ret = regmap_set_bits(chg->regmap,
 				      chg->base + USBIN_AICL_OPTIONS_CFG,
