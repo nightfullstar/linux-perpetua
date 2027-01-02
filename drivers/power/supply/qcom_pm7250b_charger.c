@@ -14,19 +14,30 @@
  * is inhibited once it reaches the end threshold and resumed when it falls
  * to the start threshold. When the gauge cannot be read, charging is left
  * enabled.
+ *
+ * The PM6150 has the same SMB5 block, but its bootloader leaves the input
+ * limit at 500 mA. On that chip only, the driver sets the input limit to
+ * what the source offers (USB PD contract, Type-C current or the detected
+ * charger type) and keeps automatic input current limiting on. The battery
+ * current stays at the bootloader's value. The hardware temperature
+ * protection (JEITA) and the float voltage are left as found.
  */
 
 #include <linux/bits.h>
 #include <linux/bitfield.h>
+#include <linux/device.h>
 #include <linux/devm-helpers.h>
 #include <linux/interrupt.h>
+#include <linux/minmax.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/string.h>
 #include <linux/workqueue.h>
 
 /* Offsets from the charger peripheral base (CHGR_BASE, DT "reg" = 0x1000) */
@@ -40,11 +51,18 @@
 #define  CHGR_TERMINATE			5
 #define  CHGR_PAUSE			6
 #define  CHGR_DISABLE			7
+#define CHGR_STATUS_7			0x0d
+#define  BAT_TEMP_HOT_SOFT_BIT		BIT(5)
+#define  BAT_TEMP_COLD_SOFT_BIT		BIT(4)
+#define  BAT_TEMP_TOO_HOT_BIT		BIT(3)
+#define  BAT_TEMP_TOO_COLD_BIT		BIT(2)
 #define CHARGING_ENABLE_CMD		0x42
 #define  CHARGING_ENABLE_CMD_BIT	BIT(0)
 #define CHGR_CFG2			0x51
 #define  CHG_EN_SRC_BIT			BIT(7)
 #define  CHG_EN_POLARITY_BIT		BIT(6)
+
+#define FAST_CHARGE_CURRENT_CFG		0x61
 
 /* DCDC_BASE = CHGR_BASE + 0x100 */
 #define AICL_ICL_STATUS			0x108
@@ -54,17 +72,51 @@
 #define  VALID_INPUT_POWER_SRC_BIT	BIT(0)
 
 /* USBIN_BASE = CHGR_BASE + 0x300 */
+#define APSD_STATUS			0x307
+#define  APSD_DTC_STATUS_DONE_BIT	BIT(0)
+#define APSD_RESULT_STATUS		0x308
+#define  QC_3P0_BIT			BIT(6)
+#define  QC_2P0_BIT			BIT(5)
+#define  FLOAT_CHARGER_BIT		BIT(4)
+#define  DCP_CHARGER_BIT		BIT(3)
+#define  CDP_CHARGER_BIT		BIT(2)
+#define  OCP_CHARGER_BIT		BIT(1)
 #define USBIN_INT_RT_STS		0x310
 #define  USBIN_PLUGIN_RT_STS_BIT	BIT(4)
 #define CMD_ICL_OVERRIDE		0x342
 #define  ICL_OVERRIDE_BIT		BIT(0)
+#define USBIN_LOAD_CFG			0x365
+#define  ICL_OVERRIDE_AFTER_APSD_BIT	BIT(4)
 #define USBIN_ICL_OPTIONS		0x366
 #define  USBIN_MODE_CHG_BIT		BIT(0)
+#define USBIN_CURRENT_LIMIT_CFG		0x370
+#define USBIN_AICL_OPTIONS_CFG		0x380
+#define  USBIN_AICL_PERIODIC_RERUN_BIT	BIT(4)
+#define  USBIN_AICL_EN_BIT		BIT(2)
+
+/* FAST_CHARGE_CURRENT_CFG and USBIN_CURRENT_LIMIT_CFG count in 50 mA steps */
+#define CURRENT_SCALE_FACTOR		50000
+
+#define ICL_MIN_UA			100000
+#define ICL_SDP_UA			500000
+#define ICL_FLOAT_UA			1000000
+#define ICL_CDP_UA			1500000
+#define ICL_DCP_UA			2000000
+
+#define TCPM_PSY_PREFIX			"tcpm-source-psy-"
+#define INPUT_SYNC_MS			50
+#define APSD_RETRY_MS			1000
+#define APSD_MAX_RETRIES		5
 
 #define CHG_LIMIT_POLL_MS		20000
 /* How long the charger takes to settle on a state after a plug or a request */
 #define CHG_STATUS_SETTLE_MS		1500
 #define CHG_LIMIT_AUTO_HYST		5	/* resume this far below the end threshold */
+
+struct pm7250b_chg_data {
+	u32 max_icl_ua;		/* 0 = leave the input limit to the charger */
+	u32 max_fcc_ua;
+};
 
 struct pm7250b_chg {
 	struct device *dev;
@@ -80,6 +132,15 @@ struct pm7250b_chg {
 	u32 base;
 	bool sw_ctrl;		/* charge enable is driven by the command bit */
 	int last_status;	/* the status userspace was last told about */
+
+	/* PM6150 only */
+	const struct pm7250b_chg_data *data;
+	struct notifier_block psy_nb;
+	struct delayed_work input_work;
+	u32 icl_ua;		/* input limit last written, 0 = none */
+	unsigned int apsd_retries;
+	unsigned int boot_icl, boot_load;
+	u32 fcc_max_ua;		/* battery current */
 };
 
 static int pm7250b_chg_read(struct pm7250b_chg *chg, unsigned int off,
@@ -250,6 +311,261 @@ static void pm7250b_chg_limit_eval(struct pm7250b_chg *chg)
 	}
 }
 
+static int pm7250b_chg_write(struct pm7250b_chg *chg, unsigned int off,
+			     unsigned int val)
+{
+	return regmap_write(chg->regmap, chg->base + off, val);
+}
+
+/* What the Type-C port manager knows about the attached source */
+struct pm7250b_tcpm {
+	bool pd;
+	int icl_ua;
+	int vbus_uv;
+};
+
+static bool pm7250b_is_tcpm(struct power_supply *psy)
+{
+	return !strncmp(psy->desc->name, TCPM_PSY_PREFIX,
+			strlen(TCPM_PSY_PREFIX));
+}
+
+static int pm7250b_tcpm_get(struct power_supply *psy,
+			    enum power_supply_property psp)
+{
+	union power_supply_propval val;
+
+	if (power_supply_get_property(psy, psp, &val))
+		return 0;
+	return max(val.intval, 0);
+}
+
+static int pm7250b_tcpm_read(struct power_supply *psy, void *data)
+{
+	struct pm7250b_tcpm *tcpm = data;
+	int online, type;
+
+	if (!pm7250b_is_tcpm(psy))
+		return 0;
+
+	online = pm7250b_tcpm_get(psy, POWER_SUPPLY_PROP_ONLINE);
+	if (!online)
+		return 0;
+
+	type = pm7250b_tcpm_get(psy, POWER_SUPPLY_PROP_USB_TYPE);
+	tcpm->icl_ua = pm7250b_tcpm_get(psy, POWER_SUPPLY_PROP_CURRENT_NOW);
+	tcpm->vbus_uv = pm7250b_tcpm_get(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW);
+	/* TCPM reports the type before the first contract is in place */
+	tcpm->pd = type >= POWER_SUPPLY_USB_TYPE_PD &&
+		   type <= POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS &&
+		   tcpm->icl_ua > 0 && tcpm->vbus_uv > 0;
+	return 1;
+}
+
+/* Input current for the charger type the PMIC detected */
+static int pm7250b_apsd_icl(struct pm7250b_chg *chg, u32 *icl_ua)
+{
+	unsigned int stat, res;
+	int ret;
+
+	*icl_ua = ICL_SDP_UA;
+
+	ret = pm7250b_chg_read(chg, APSD_STATUS, &stat);
+	if (ret)
+		return ret;
+	if (!(stat & APSD_DTC_STATUS_DONE_BIT))
+		return -EAGAIN;
+
+	ret = pm7250b_chg_read(chg, APSD_RESULT_STATUS, &res);
+	if (ret)
+		return ret;
+
+	if (res & (DCP_CHARGER_BIT | OCP_CHARGER_BIT | QC_2P0_BIT | QC_3P0_BIT))
+		*icl_ua = ICL_DCP_UA;
+	else if (res & CDP_CHARGER_BIT)
+		*icl_ua = ICL_CDP_UA;
+	else if (res & FLOAT_CHARGER_BIT)
+		*icl_ua = ICL_FLOAT_UA;
+
+	return 0;
+}
+
+/* Lock held */
+static int pm7250b_set_icl(struct pm7250b_chg *chg, u32 icl_ua)
+{
+	int ret;
+
+	icl_ua = clamp_t(u32, icl_ua, ICL_MIN_UA, chg->data->max_icl_ua);
+	icl_ua = rounddown(icl_ua, CURRENT_SCALE_FACTOR);
+	if (icl_ua == chg->icl_ua)
+		return 0;
+
+	ret = pm7250b_chg_write(chg, USBIN_CURRENT_LIMIT_CFG,
+				icl_ua / CURRENT_SCALE_FACTOR);
+	/* Make the written limit hold whatever charger type was detected */
+	if (!ret)
+		ret = regmap_set_bits(chg->regmap, chg->base + USBIN_LOAD_CFG,
+				      ICL_OVERRIDE_AFTER_APSD_BIT);
+	if (ret)
+		return ret;
+
+	chg->icl_ua = icl_ua;
+	return 0;
+}
+
+static void pm7250b_input_work(struct work_struct *work)
+{
+	struct pm7250b_chg *chg = container_of(to_delayed_work(work),
+					       struct pm7250b_chg, input_work);
+	struct pm7250b_tcpm tcpm = {};
+	unsigned int stat;
+	bool retry = false, changed;
+	u32 icl_ua = ICL_SDP_UA, prev_icl;
+	int ret;
+
+	ret = pm7250b_chg_read(chg, USBIN_INT_RT_STS, &stat);
+	if (ret)
+		return;
+
+	if (stat & USBIN_PLUGIN_RT_STS_BIT) {
+		power_supply_for_each_psy(&tcpm, pm7250b_tcpm_read);
+
+		if (tcpm.pd) {
+			icl_ua = tcpm.icl_ua;
+		} else {
+			ret = pm7250b_apsd_icl(chg, &icl_ua);
+			if (ret == -EAGAIN && chg->apsd_retries < APSD_MAX_RETRIES) {
+				chg->apsd_retries++;
+				retry = true;
+			} else if (ret && ret != -EAGAIN) {
+				return;
+			}
+			/* A Type-C source may offer more than its USB type */
+			icl_ua = max_t(u32, icl_ua, tcpm.icl_ua);
+		}
+	} else {
+		chg->apsd_retries = 0;
+	}
+
+	mutex_lock(&chg->lock);
+	prev_icl = chg->icl_ua;
+	ret = pm7250b_set_icl(chg, icl_ua);
+	changed = prev_icl != chg->icl_ua;
+	icl_ua = chg->icl_ua;
+	mutex_unlock(&chg->lock);
+
+	if (ret)
+		dev_err_ratelimited(chg->dev, "cannot set input limits: %d\n", ret);
+
+	if (changed) {
+		dev_info(chg->dev, "input limit %u mA\n", icl_ua / 1000);
+		power_supply_changed(chg->psy);
+		mod_delayed_work(system_percpu_wq, &chg->limit_work,
+				 msecs_to_jiffies(CHG_STATUS_SETTLE_MS));
+	}
+
+	if (retry)
+		queue_delayed_work(system_dfl_wq, &chg->input_work,
+				   msecs_to_jiffies(APSD_RETRY_MS));
+}
+
+static void pm7250b_input_sync(struct pm7250b_chg *chg)
+{
+	if (chg->data->max_icl_ua)
+		mod_delayed_work(system_dfl_wq, &chg->input_work,
+				 msecs_to_jiffies(INPUT_SYNC_MS));
+}
+
+static int pm7250b_psy_notifier(struct notifier_block *nb,
+				unsigned long event, void *ptr)
+{
+	struct pm7250b_chg *chg = container_of(nb, struct pm7250b_chg, psy_nb);
+
+	if (event == PSY_EVENT_PROP_CHANGED && pm7250b_is_tcpm(ptr))
+		pm7250b_input_sync(chg);
+
+	return NOTIFY_OK;
+}
+
+static int pm7250b_chg_health(struct pm7250b_chg *chg, int *health)
+{
+	unsigned int stat;
+	int ret;
+
+	ret = pm7250b_chg_read(chg, CHGR_STATUS_7, &stat);
+	if (ret)
+		return ret;
+
+	if (stat & BAT_TEMP_TOO_HOT_BIT)
+		*health = POWER_SUPPLY_HEALTH_OVERHEAT;
+	else if (stat & BAT_TEMP_TOO_COLD_BIT)
+		*health = POWER_SUPPLY_HEALTH_COLD;
+	else if (stat & BAT_TEMP_HOT_SOFT_BIT)
+		*health = POWER_SUPPLY_HEALTH_WARM;
+	else if (stat & BAT_TEMP_COLD_SOFT_BIT)
+		*health = POWER_SUPPLY_HEALTH_COOL;
+	else
+		*health = POWER_SUPPLY_HEALTH_GOOD;
+	return 0;
+}
+
+static int pm7250b_set_fcc(struct pm7250b_chg *chg)
+{
+	return pm7250b_chg_write(chg, FAST_CHARGE_CURRENT_CFG,
+				 chg->fcc_max_ua / CURRENT_SCALE_FACTOR);
+}
+
+/* Hand the charger back as found, so that a reload starts from the same */
+static void pm7250b_pm6150_restore(void *data)
+{
+	struct pm7250b_chg *chg = data;
+
+	pm7250b_chg_write(chg, USBIN_CURRENT_LIMIT_CFG, chg->boot_icl);
+	pm7250b_chg_write(chg, USBIN_LOAD_CFG, chg->boot_load);
+	pm7250b_set_fcc(chg);
+}
+
+static void pm7250b_unreg_notifier(void *data)
+{
+	struct pm7250b_chg *chg = data;
+
+	power_supply_unreg_notifier(&chg->psy_nb);
+	/* limit_work is cancelled later and must not queue this again */
+	disable_delayed_work_sync(&chg->input_work);
+}
+
+static int pm7250b_pm6150_init(struct pm7250b_chg *chg)
+{
+	struct device *dev = chg->dev;
+	unsigned int fcc;
+	int ret;
+
+	ret = pm7250b_chg_read(chg, FAST_CHARGE_CURRENT_CFG, &fcc);
+	if (!ret)
+		ret = pm7250b_chg_read(chg, USBIN_CURRENT_LIMIT_CFG, &chg->boot_icl);
+	if (!ret)
+		ret = pm7250b_chg_read(chg, USBIN_LOAD_CFG, &chg->boot_load);
+	if (!ret)
+		ret = regmap_set_bits(chg->regmap,
+				      chg->base + USBIN_AICL_OPTIONS_CFG,
+				      USBIN_AICL_EN_BIT |
+				      USBIN_AICL_PERIODIC_RERUN_BIT);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot set up input limiting\n");
+
+	chg->boot_icl = min_t(u32, chg->boot_icl,
+			      chg->data->max_icl_ua / CURRENT_SCALE_FACTOR);
+	chg->fcc_max_ua = min(fcc * CURRENT_SCALE_FACTOR, chg->data->max_fcc_ua);
+	ret = pm7250b_set_fcc(chg);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot set the charge current\n");
+
+	dev_info(dev, "charge current %u mA, input limit up to %u mA\n",
+		 chg->fcc_max_ua / 1000, chg->data->max_icl_ua / 1000);
+
+	return devm_add_action_or_reset(dev, pm7250b_pm6150_restore, chg);
+}
+
 /*
  * The charger changes state on its own (charging, full, paused) with no
  * interrupt this driver takes, and only settles some time after a plug-in
@@ -273,6 +589,8 @@ static void pm7250b_chg_limit_work(struct work_struct *work)
 	if (changed)
 		power_supply_changed(chg->psy);
 
+	pm7250b_input_sync(chg);
+
 	schedule_delayed_work(&chg->limit_work,
 			      msecs_to_jiffies(CHG_LIMIT_POLL_MS));
 }
@@ -282,6 +600,7 @@ static irqreturn_t pm7250b_chg_plugin_irq(int irq, void *data)
 	struct pm7250b_chg *chg = data;
 
 	power_supply_changed(chg->psy);
+	pm7250b_input_sync(chg);
 	mod_delayed_work(system_percpu_wq, &chg->limit_work,
 			 msecs_to_jiffies(CHG_STATUS_SETTLE_MS));
 	return IRQ_HANDLED;
@@ -323,6 +642,21 @@ static int pm7250b_chg_get_property(struct power_supply *psy,
 			return ret;
 		val->intval = stat * AICL_ICL_STEP_UA;
 		return 0;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		/* The limit asked for, before that search */
+		ret = pm7250b_chg_read(chg, USBIN_CURRENT_LIMIT_CFG, &stat);
+		if (ret)
+			return ret;
+		val->intval = stat * CURRENT_SCALE_FACTOR;
+		return 0;
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+		ret = pm7250b_chg_read(chg, FAST_CHARGE_CURRENT_CFG, &stat);
+		if (ret)
+			return ret;
+		val->intval = stat * CURRENT_SCALE_FACTOR;
+		return 0;
+	case POWER_SUPPLY_PROP_HEALTH:
+		return pm7250b_chg_health(chg, &val->intval);
 	default:
 		return -EINVAL;
 	}
@@ -392,7 +726,14 @@ static int pm7250b_chg_writeable(struct power_supply *psy,
 {
 	struct pm7250b_chg *chg = power_supply_get_drvdata(psy);
 
-	return chg->sw_ctrl;
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+	case POWER_SUPPLY_PROP_HEALTH:
+		return 0;
+	default:
+		return chg->sw_ctrl;
+	}
 }
 
 static const enum power_supply_property pm7250b_chg_props[] = {
@@ -418,8 +759,42 @@ static const struct power_supply_desc pm7250b_chg_desc = {
 	.property_is_writeable = pm7250b_chg_writeable,
 };
 
+static const enum power_supply_property pm6150_chg_props[] = {
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
+	POWER_SUPPLY_PROP_HEALTH,
+};
+
+static const struct power_supply_desc pm6150_chg_desc = {
+	.name = "pm7250b-usb",
+	.type = POWER_SUPPLY_TYPE_USB,
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
+	.properties = pm6150_chg_props,
+	.num_properties = ARRAY_SIZE(pm6150_chg_props),
+	.get_property = pm7250b_chg_get_property,
+	.set_property = pm7250b_chg_set_property,
+	.property_is_writeable = pm7250b_chg_writeable,
+};
+
+static const struct pm7250b_chg_data pm7250b_chg_data;
+
+static const struct pm7250b_chg_data pm6150_chg_data = {
+	.max_icl_ua = 3000000,
+	.max_fcc_ua = 3000000,
+};
+
 static int pm7250b_chg_probe(struct platform_device *pdev)
 {
+	const struct power_supply_desc *desc = &pm7250b_chg_desc;
 	struct power_supply_config cfg = {};
 	struct device *dev = &pdev->dev;
 	struct pm7250b_chg *chg;
@@ -431,6 +806,7 @@ static int pm7250b_chg_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	chg->dev = dev;
+	chg->data = device_get_match_data(dev) ?: &pm7250b_chg_data;
 	chg->end_thr = 100;
 	mutex_init(&chg->lock);
 
@@ -493,13 +869,36 @@ static int pm7250b_chg_probe(struct platform_device *pdev)
 					     "cannot get the fuel gauge\n");
 	}
 
+	if (chg->data->max_icl_ua) {
+		ret = pm7250b_pm6150_init(chg);
+		if (ret)
+			return ret;
+		desc = &pm6150_chg_desc;
+	}
+
 	cfg.drv_data = chg;
 	cfg.fwnode = dev_fwnode(dev);
 
-	chg->psy = devm_power_supply_register(dev, &pm7250b_chg_desc, &cfg);
+	chg->psy = devm_power_supply_register(dev, desc, &cfg);
 	if (IS_ERR(chg->psy))
 		return dev_err_probe(dev, PTR_ERR(chg->psy),
 				     "failed to register power supply\n");
+
+	if (chg->data->max_icl_ua) {
+		ret = devm_delayed_work_autocancel(dev, &chg->input_work,
+						   pm7250b_input_work);
+		if (ret)
+			return ret;
+
+		chg->psy_nb.notifier_call = pm7250b_psy_notifier;
+		ret = power_supply_reg_notifier(&chg->psy_nb);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "cannot watch the Type-C supply\n");
+		ret = devm_add_action_or_reset(dev, pm7250b_unreg_notifier, chg);
+		if (ret)
+			return ret;
+	}
 
 	/*
 	 * Without it nothing tells userspace about a plug or unplug, and the
@@ -517,6 +916,7 @@ static int pm7250b_chg_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, irq, "no plug-in interrupt\n");
 	}
 
+	pm7250b_input_sync(chg);
 	schedule_delayed_work(&chg->limit_work,
 			      msecs_to_jiffies(CHG_LIMIT_POLL_MS));
 
@@ -524,7 +924,8 @@ static int pm7250b_chg_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id pm7250b_chg_of_match[] = {
-	{ .compatible = "qcom,pm7250b-charger" },
+	{ .compatible = "qcom,pm6150-charger", .data = &pm6150_chg_data },
+	{ .compatible = "qcom,pm7250b-charger", .data = &pm7250b_chg_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pm7250b_chg_of_match);
