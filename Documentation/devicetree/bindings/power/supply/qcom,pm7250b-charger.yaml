@@ -12,15 +12,35 @@ description: |
   or voltage limits. When the hardware drives the charge-enable pin instead
   of the command register, charging can only be reported.
 
+  On the PM6150 the driver also sets the input current limit and voltage
+  window from what the USB source offers, and thermal zones can lower the
+  battery charge current.
+
 maintainers:
   - Bronson <bronsonmathews@gmail.com>
 
 allOf:
   - $ref: power-supply.yaml#
+  - $ref: /schemas/thermal/thermal-cooling-devices.yaml#
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: qcom,pm6150-charger
+    then:
+      properties:
+        '#cooling-cells': false
+        qcom,charge-current-limits-microamp: false
 
 properties:
   compatible:
-    const: qcom,pm7250b-charger
+    oneOf:
+      - items:
+          - enum:
+              - qcom,pm6150-charger
+          - const: qcom,pm7250b-charger
+      - const: qcom,pm7250b-charger
 
   reg:
     maxItems: 1
@@ -39,6 +59,21 @@ properties:
       The fuel gauge the charge limit is read from. When it names a supply,
       the driver also implements a laptop style charge limit with
       charge_control_start_threshold and charge_control_end_threshold.
+
+  '#cooling-cells':
+    const: 2
+
+  qcom,charge-current-limits-microamp:
+    description:
+      Battery charge current limits for thermal mitigation, in descending
+      order. Cooling state 0 leaves the bootloader's limit; state N limits
+      the charge current to the Nth entry. No state raises the current above
+      the bootloader's limit.
+    minItems: 1
+    maxItems: 32
+
+dependencies:
+  qcom,charge-current-limits-microamp: ['#cooling-cells']
 
 required:
   - compatible
