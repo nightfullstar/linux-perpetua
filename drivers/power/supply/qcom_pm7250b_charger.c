@@ -21,8 +21,8 @@
  * source offers (USB PD contract, Type-C current or the detected charger
  * type), selects the voltage window of the PD contract and keeps automatic
  * input current limiting on. The battery current stays at the bootloader's
- * value. The hardware temperature protection (JEITA) and the float voltage
- * are left as found.
+ * value and a thermal cooling device may only lower it. The hardware
+ * temperature protection (JEITA) and the float voltage are left as found.
  */
 
 #include <linux/bits.h>
@@ -40,6 +40,7 @@
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/string.h>
+#include <linux/thermal.h>
 #include <linux/workqueue.h>
 
 /* Offsets from the charger peripheral base (CHGR_BASE, DT "reg" = 0x1000) */
@@ -133,6 +134,7 @@
 #define INPUT_SYNC_MS			50
 #define APSD_RETRY_MS			1000
 #define APSD_MAX_RETRIES		5
+#define FCC_MAX_LEVELS			32
 
 #define CHG_LIMIT_POLL_MS		20000
 /* How long the charger takes to settle on a state after a plug or a request */
@@ -142,6 +144,7 @@
 struct pm7250b_chg_data {
 	u32 max_icl_ua;		/* 0 = leave the input limit to the charger */
 	u32 max_fcc_ua;
+	const char *cdev_name;
 };
 
 struct pm7250b_chg {
@@ -168,7 +171,10 @@ struct pm7250b_chg {
 	unsigned int allow;	/* adapter allowance last written */
 	unsigned int apsd_retries;
 	unsigned int boot_icl, boot_fsw, boot_cont_aicl, boot_load;
-	u32 fcc_max_ua;		/* battery current */
+	u32 fcc_max_ua;		/* battery current without thermal limit */
+	u32 *fcc_levels_ua;
+	unsigned int fcc_num_levels;
+	unsigned long fcc_state;
 };
 
 static int pm7250b_chg_read(struct pm7250b_chg *chg, unsigned int off,
@@ -612,10 +618,99 @@ static int pm7250b_chg_health(struct pm7250b_chg *chg, int *health)
 	return 0;
 }
 
-static int pm7250b_set_fcc(struct pm7250b_chg *chg)
+/* Lock held */
+static int pm7250b_set_fcc(struct pm7250b_chg *chg, unsigned long state)
 {
+	u32 fcc_ua = chg->fcc_max_ua;
+
+	if (state)
+		fcc_ua = min(fcc_ua, chg->fcc_levels_ua[state - 1]);
+
 	return pm7250b_chg_write(chg, FAST_CHARGE_CURRENT_CFG,
-				 chg->fcc_max_ua / CURRENT_SCALE_FACTOR);
+				 fcc_ua / CURRENT_SCALE_FACTOR);
+}
+
+static int pm7250b_fcc_get_max_state(struct thermal_cooling_device *cdev,
+				     unsigned long *state)
+{
+	struct pm7250b_chg *chg = cdev->devdata;
+
+	*state = chg->fcc_num_levels;
+	return 0;
+}
+
+static int pm7250b_fcc_get_cur_state(struct thermal_cooling_device *cdev,
+				     unsigned long *state)
+{
+	struct pm7250b_chg *chg = cdev->devdata;
+
+	*state = chg->fcc_state;
+	return 0;
+}
+
+static int pm7250b_fcc_set_cur_state(struct thermal_cooling_device *cdev,
+				     unsigned long state)
+{
+	struct pm7250b_chg *chg = cdev->devdata;
+	int ret;
+
+	if (state > chg->fcc_num_levels)
+		return -EINVAL;
+
+	mutex_lock(&chg->lock);
+	ret = pm7250b_set_fcc(chg, state);
+	if (!ret)
+		chg->fcc_state = state;
+	mutex_unlock(&chg->lock);
+
+	return ret;
+}
+
+static const struct thermal_cooling_device_ops pm7250b_fcc_cooling_ops = {
+	.get_max_state = pm7250b_fcc_get_max_state,
+	.get_cur_state = pm7250b_fcc_get_cur_state,
+	.set_cur_state = pm7250b_fcc_set_cur_state,
+};
+
+static int pm7250b_fcc_cooling_init(struct pm7250b_chg *chg)
+{
+	const char *prop = "qcom,charge-current-limits-microamp";
+	struct thermal_cooling_device *cdev;
+	struct device *dev = chg->dev;
+	int count, i, ret;
+
+	if (!IS_ENABLED(CONFIG_THERMAL_OF) || !device_property_present(dev, prop))
+		return 0;
+
+	count = device_property_count_u32(dev, prop);
+	if (count <= 0 || count > FCC_MAX_LEVELS)
+		return dev_err_probe(dev, count < 0 ? count : -EINVAL,
+				     "invalid %s\n", prop);
+
+	chg->fcc_levels_ua = devm_kcalloc(dev, count, sizeof(u32), GFP_KERNEL);
+	if (!chg->fcc_levels_ua)
+		return -ENOMEM;
+
+	ret = device_property_read_u32_array(dev, prop, chg->fcc_levels_ua, count);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to read %s\n", prop);
+
+	for (i = 0; i < count; i++) {
+		if (chg->fcc_levels_ua[i] < CURRENT_SCALE_FACTOR ||
+		    (i && chg->fcc_levels_ua[i] >= chg->fcc_levels_ua[i - 1]))
+			return dev_err_probe(dev, -EINVAL,
+					     "%s must be at least 50 mA and descending\n",
+					     prop);
+	}
+	chg->fcc_num_levels = count;
+
+	cdev = devm_thermal_of_cooling_device_register(dev, 0,
+						       chg->data->cdev_name, chg,
+						       &pm7250b_fcc_cooling_ops);
+	if (IS_ERR(cdev))
+		return dev_err_probe(dev, PTR_ERR(cdev),
+				     "cannot register the cooling device\n");
+	return 0;
 }
 
 /* Hand the charger back as found, so that a reload starts from the same */
@@ -626,7 +721,7 @@ static void pm7250b_pm6150_restore(void *data)
 	pm7250b_chg_write(chg, USBIN_CURRENT_LIMIT_CFG, chg->boot_icl);
 	pm7250b_chg_write(chg, USBIN_LOAD_CFG, chg->boot_load);
 	pm7250b_set_vbus(chg, 0, false);
-	pm7250b_set_fcc(chg);
+	pm7250b_set_fcc(chg, 0);
 }
 
 static void pm7250b_unreg_notifier(void *data)
@@ -668,7 +763,7 @@ static int pm7250b_pm6150_init(struct pm7250b_chg *chg)
 	chg->boot_icl = min_t(u32, chg->boot_icl,
 			      chg->data->max_icl_ua / CURRENT_SCALE_FACTOR);
 	chg->fcc_max_ua = min(fcc * CURRENT_SCALE_FACTOR, chg->data->max_fcc_ua);
-	ret = pm7250b_set_fcc(chg);
+	ret = pm7250b_set_fcc(chg, 0);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot set the charge current\n");
 
@@ -902,6 +997,7 @@ static const struct pm7250b_chg_data pm7250b_chg_data;
 static const struct pm7250b_chg_data pm6150_chg_data = {
 	.max_icl_ua = 3000000,
 	.max_fcc_ua = 3000000,
+	.cdev_name = "pm6150-charger",
 };
 
 static int pm7250b_chg_probe(struct platform_device *pdev)
@@ -997,6 +1093,10 @@ static int pm7250b_chg_probe(struct platform_device *pdev)
 				     "failed to register power supply\n");
 
 	if (chg->data->max_icl_ua) {
+		ret = pm7250b_fcc_cooling_init(chg);
+		if (ret)
+			return ret;
+
 		ret = devm_delayed_work_autocancel(dev, &chg->input_work,
 						   pm7250b_input_work);
 		if (ret)
