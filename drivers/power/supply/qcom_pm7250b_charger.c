@@ -282,7 +282,7 @@ static irqreturn_t pm7250b_chg_plugin_irq(int irq, void *data)
 	struct pm7250b_chg *chg = data;
 
 	power_supply_changed(chg->psy);
-	mod_delayed_work(system_wq, &chg->limit_work,
+	mod_delayed_work(system_percpu_wq, &chg->limit_work,
 			 msecs_to_jiffies(CHG_STATUS_SETTLE_MS));
 	return IRQ_HANDLED;
 }
@@ -381,7 +381,7 @@ static int pm7250b_chg_set_property(struct power_supply *psy,
 	mutex_unlock(&chg->lock);
 
 	if (!ret)
-		mod_delayed_work(system_wq, &chg->limit_work,
+		mod_delayed_work(system_percpu_wq, &chg->limit_work,
 				 msecs_to_jiffies(CHG_STATUS_SETTLE_MS));
 
 	return ret;
